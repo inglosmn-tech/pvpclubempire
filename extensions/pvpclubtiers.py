@@ -7915,14 +7915,15 @@ class PvPClubTiersCog(commands.Cog):
     async def queue_for_duel(self, interaction: discord.Interaction, gamemode: str):
         if not await self.require_db(interaction):
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if gamemode not in GAMEMODES:
-            await interaction.response.send_message("That gamemode is not supported.", ephemeral=True)
+            await interaction.followup.send("That gamemode is not supported.", ephemeral=True)
             return
         guild = interaction.guild
         config = await self.setting(guild.id)
         channel = guild.get_channel(int(config.get("matchmaking_channel_id", 0)))
         if not isinstance(channel, discord.TextChannel):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Matchmaking is not set up yet. Ask staff to run ?tiersetup.", ephemeral=True
             )
             return
@@ -7934,7 +7935,7 @@ class PvPClubTiersCog(commands.Cog):
                 "$or": [{"challenger_id": interaction.user.id}, {"opponent_id": interaction.user.id}],
             })
             if active:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     "You already have an unfinished duel. Finish or resolve it before joining matchmaking.",
                     ephemeral=True,
                 )
@@ -7943,7 +7944,7 @@ class PvPClubTiersCog(commands.Cog):
                 "guild_id": guild.id, "user_id": interaction.user.id, "status": "waiting",
             })
             if queued:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     f"You are already queued for **{queued.get('gamemode', 'a gamemode')}**. "
                     "Use the Cancel queue button first.", ephemeral=True,
                 )
@@ -8021,7 +8022,7 @@ class PvPClubTiersCog(commands.Cog):
                         "$set": {"status": "cancelled", "cancelled_at": datetime.now(timezone.utc)}
                     })
                     raise
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     f"✅ You are in the **{gamemode}** matchmaking queue. I will pair you with the next available player.",
                     ephemeral=True,
                 )
@@ -8086,12 +8087,12 @@ class PvPClubTiersCog(commands.Cog):
                 await self.db_call(self.matchmaking_queue.update_one, {
                     "queue_id": opponent_queue["queue_id"], "status": "waiting",
                 }, {"$set": {"status": "waiting", "duel_id": None}})
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     "I found an opponent but could not publish the match. Please try /duel again or contact staff.",
                     ephemeral=True,
                 )
                 return
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"⚔️ Match found! You are paired with <@{player_one_id}> in **{gamemode}**. "
                 "Both players must confirm the result with the buttons in #matchmaking.",
                 ephemeral=True,
@@ -8123,17 +8124,17 @@ class PvPClubTiersCog(commands.Cog):
     async def record_matchmaking_result(self, interaction: discord.Interaction, player_number: int):
         if not await self.require_db(interaction):
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         duel = await self.db_call(self.duels.find_one, {
             "guild_id": interaction.guild.id, "result_message_id": interaction.message.id,
             "matchmaking": True,
         })
         if not duel or duel.get("status") != "active":
-            await interaction.response.send_message("This duel is no longer accepting result confirmations.", ephemeral=True)
+            await interaction.followup.send("This duel is no longer accepting result confirmations.", ephemeral=True)
             return
         if interaction.user.id not in (duel["challenger_id"], duel["opponent_id"]):
-            await interaction.response.send_message("Only the two players in this duel can confirm its result.", ephemeral=True)
+            await interaction.followup.send("Only the two players in this duel can confirm its result.", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True)
         winner_id = duel["challenger_id"] if player_number == 1 else duel["opponent_id"]
         report_key = str(interaction.user.id)
         await self.db_call(self.duels.update_one, {
