@@ -254,7 +254,13 @@ class LevelingCog(commands.Cog):
         deadchat_boost = 3 if float(event.get("active_until", 0)) > time.time() else 1
         # award_xp applies configured role multipliers once; do not apply them here too.
         amount = max(1, random.randint(15, 25) * deadchat_boost)
-        await self.award_xp(message.author, amount, voice=False)
+        try:
+            await self.award_xp(message.author, amount, voice=False)
+        except Exception:
+            # A failed XP write should not consume the member's 60-second
+            # cooldown; let a later message retry while other handlers continue.
+            self.text_cooldowns.pop(key, None)
+            log.exception("Text XP award failed for member %s in guild %s", message.author.id, message.guild.id)
 
     async def award_xp(self, member: discord.Member, amount: int, *, voice: bool, voice_seconds: int = 0):
         before = await self.bot.store.get_level(member.guild.id, member.id)
@@ -581,11 +587,9 @@ class LevelingCog(commands.Cog):
             previous_event = config.get("deadchat_event") or {}
             if float(previous_event.get("started_at", 0) or 0) and now_ts - float(previous_event.get("started_at", 0)) < 2 * 3600:
                 continue
-            # Record the daily slot before sending to prevent duplicate pings on retry/restart.
+            # Do not consume the daily slot until Discord confirms the message
+            # was sent; otherwise a transient API failure permanently loses it.
             slot = due_hours[0]
-            sent.add(slot)
-            deadchat["sent_today"] = sorted(sent)
-            await self.bot.store.save()
             active_until = now_ts + 30 * 60
             event_id = f"{now_dt.date().isoformat()}-{slot}-{int(now_ts)}"
             embed = level_embed(
@@ -604,6 +608,8 @@ class LevelingCog(commands.Cog):
             except discord.HTTPException:
                 log.exception("Could not send deadchat ping in guild %s", guild.id)
                 continue
+            sent.add(slot)
+            deadchat["sent_today"] = sorted(sent)
             config["deadchat_event"] = {
                 "event_id": event_id,
                 "channel_id": channel.id,

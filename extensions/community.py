@@ -564,15 +564,32 @@ class CommunityCog(commands.Cog):
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message):
         if message.guild and not message.author.bot:
-            content = (message.content or "[no text content]").replace("|", "¦")[:1500]
-            await self._log(message.guild, "Message deleted", f"**Author:** {message.author} (`{message.author.id}`)\n**Channel:** {message.channel.mention}\n**Content:** ||{content}||")
+            content_length = len(message.content or "")
+            await self._log(
+                message.guild,
+                "Message deleted",
+                f"**Author:** {message.author} (`{message.author.id}`)\n"
+                f"**Channel:** {message.channel.mention}\n"
+                f"**Message ID:** `{message.id}`\n"
+                f"**Attachments:** {len(message.attachments)}\n"
+                f"**Content:** omitted from logs ({content_length} characters).",
+            )
 
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message):
-        if before.guild and not before.author.bot and before.content != after.content:
-            old = (before.content or "[empty]").replace("|", "¦")[:700]
-            new = (after.content or "[empty]").replace("|", "¦")[:700]
-            await self._log(before.guild, "Message edited", f"**Author:** {before.author} (`{before.author.id}`)\n**Channel:** {before.channel.mention}\n**Before:** ||{old}||\n**After:** ||{new}||")
+        if before.guild and not before.author.bot and (
+            before.content != after.content or before.attachments != after.attachments or before.embeds != after.embeds
+        ):
+            await self._log(
+                before.guild,
+                "Message edited",
+                f"**Author:** {before.author} (`{before.author.id}`)\n"
+                f"**Channel:** {before.channel.mention}\n"
+                f"**Message ID:** `{after.id}`\n"
+                f"**Content changed:** {'Yes' if before.content != after.content else 'No'}\n"
+                f"**Attachments:** {len(before.attachments)} → {len(after.attachments)}\n"
+                "**Message content:** omitted from logs.",
+            )
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member):

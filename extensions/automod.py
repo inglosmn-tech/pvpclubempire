@@ -27,6 +27,7 @@ from discord.ext import commands, tasks
 
 log = logging.getLogger("pvpclub-empire.automod")
 _bot = None
+_native_sync_locks: dict[int, asyncio.Lock] = {}
 
 # Sensitive matching expressions are assembled from code points at runtime.
 # This keeps the moderation source readable to Python while avoiding raw sensitive
@@ -76,6 +77,21 @@ KNOWN_BAD_DOMAINS = {
     _text_from_codepoints((103, 111, 114, 101, 103, 114, 105, 115, 104, 46, 99, 111, 109)),
     _text_from_codepoints((119, 97, 116, 99, 104, 112, 101, 111, 112, 108, 101, 100, 105, 101, 46, 116, 118))
 }
+
+
+def _image_signature_matches(raw: bytes, mime: str) -> bool:
+    """Reject mislabeled or non-image payloads before sending them to moderation."""
+    if not isinstance(raw, bytes) or not raw:
+        return False
+    if mime == "image/jpeg":
+        return raw.startswith(b"\xff\xd8\xff")
+    if mime == "image/png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    if mime == "image/gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    return False
 
 
 def normalize_text(text: str) -> str:
@@ -265,7 +281,7 @@ class AutoModEngine:
         max_bytes = 8 * 1024 * 1024
 
         async def add_bytes(raw: bytes, mime: str):
-            if not raw or len(raw) > max_bytes or mime not in allowed_mimes:
+            if not raw or len(raw) > max_bytes or mime not in allowed_mimes or not _image_signature_matches(raw, mime):
                 return
             digest = hashlib.sha256(raw).hexdigest()
             if digest in seen:
@@ -297,7 +313,8 @@ class AutoModEngine:
         for url in image_urls[:3]:
             try:
                 parsed = urlsplit(url)
-                if parsed.scheme != "https" or (parsed.hostname or "").casefold() not in allowed_hosts:
+                if (parsed.scheme != "https" or parsed.username or parsed.password or parsed.port not in (None, 443)
+                        or (parsed.hostname or "").casefold() not in allowed_hosts):
                     continue
                 async with self.bot.session.get(
                     url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=4)
@@ -317,7 +334,7 @@ class AutoModEngine:
                 log.info("Skipping inaccessible or invalid Discord image URL during moderation")
         return result[:3]
 
-    async def _ai_check(self, message: discord.Message, *, nsfw_only: bool = False) -> tuple[str, str] | None:
+    async def _ai_check(self, message: discord.Message, *, nsfw_only: bool = False) -> tuple[str, str, str] | None:
         api_key = __import__("os").getenv("OPENAI_API_KEY")
         if not api_key or not self.bot.session or self.bot.session.closed:
             return None
@@ -381,7 +398,7 @@ class AutoModEngine:
                 minor_score = 0.0
             minor_threshold = float(config.get("nsfw_minor_threshold", 0.60))
             if "text" in minor_types and minor_score >= minor_threshold:
-                return "critical", "Sexual content involving a minor (highest severity)"
+                return "critical", "Sexual content involving a minor (highest severity)", "nsfw"
 
             try:
                 sexual_score = float(scores.get("sexual", 0.0))
@@ -391,7 +408,7 @@ class AutoModEngine:
             sexual_types = applied.get("sexual", []) if isinstance(applied, dict) else []
             if sexual_types and sexual_score >= sexual_threshold:
                 source = "image" if "image" in sexual_types else "text"
-                return "normal", "Explicit sexual content detected in " + source
+                return "normal", "Explicit sexual content detected in " + source, "nsfw"
 
         if nsfw_only or not ai_enabled:
             return None
@@ -406,7 +423,7 @@ class AutoModEngine:
         for category, threshold in thresholds.items():
             try:
                 if float(scores.get(category, 0.0)) >= threshold:
-                    return "severe", "AI moderation: " + category
+                    return "severe", "AI moderation: " + category, "general"
             except (TypeError, ValueError):
                 continue
         return None
@@ -417,20 +434,20 @@ class AutoModEngine:
         target = guild.get_channel(int(channel_id)) if channel_id else None
         if not isinstance(target, (discord.TextChannel, discord.Thread)):
             return
-        safe_content = (content or "[no text content]").replace("|", "¦")[:900]
+        content_length = len(content or "")
         e = discord.Embed(title="🛡️ AutoMod action", color=discord.Color.red())
         e.add_field(name="Member", value=f"{member} (`{member.id}`)", inline=False)
         e.add_field(name="Channel", value=getattr(channel, "mention", str(channel)), inline=True)
         e.add_field(name="Rule", value=reason[:1024], inline=True)
         e.add_field(name="Action", value=action[:1024], inline=True)
-        e.add_field(name="Deleted content", value=f"||{safe_content}||", inline=False)
+        e.add_field(name="Content", value=f"Message content omitted from logs ({content_length} characters).", inline=False)
         e.timestamp = discord.utils.utcnow()
         try:
             await target.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             log.exception("Failed to send AutoMod log for guild %s", guild.id)
 
-    async def _punish(self, message: discord.Message, severity: str, reason: str) -> None:
+    async def _punish(self, message: discord.Message, severity: str, reason: str, *, strike_scope: str = "general") -> None:
         guild = message.guild
         member = message.author
         if guild is None or not isinstance(member, discord.Member):
@@ -452,7 +469,8 @@ class AutoModEngine:
             timeout_minutes = 60 if severity == "severe" else 24 * 60
         else:
             key = f"{guild.id}:{member.id}"
-            strikes = self.bot.store.data.setdefault("automod_strikes", {})
+            strike_key = "automod_nsfw_strikes" if strike_scope == "nsfw" else "automod_strikes"
+            strikes = self.bot.store.data.setdefault(strike_key, {})
             now = time.time()
             previous = [float(stamp) for stamp in strikes.get(key, []) if isinstance(stamp, (int, float)) and now - float(stamp) < 24 * 3600]
             previous.append(now)
@@ -735,31 +753,42 @@ class AutoModEngine:
             int(channel_id) for channel_id in config.get("spam_channels", [])
             if str(channel_id).isdigit()
         }
+        config_nsfw = bool(config.get("nsfw_enabled", False))
         if message.channel.id in spam_channels:
-            # Keep the intended spam-channel exemption for ordinary AutoMod,
-            # but explicit-content filtering remains active when the owner has
-            # explicitly enabled it. Anti-macro protection always remains on.
-            if config.get("nsfw_enabled") and not self._is_immune(message, config):
+            # Spam channels bypass ordinary AutoMod, but explicit-content and
+            # anti-macro protections remain active. Existing spam-channel
+            # exemptions are applied by the dedicated macro checker.
+            if config_nsfw and not self._is_immune(message, config):
                 nsfw_result = await self._ai_check(message, nsfw_only=True)
                 if nsfw_result:
-                    await self._punish(message, nsfw_result[0], nsfw_result[1])
+                    await self._punish(
+                        message, nsfw_result[0], nsfw_result[1], strike_scope=nsfw_result[2]
+                    )
                     return True
             return await self._check_spam_channel_macro(message, config)
 
+        if self._is_immune(message, config):
+            return False
         enabled = self.bot.store.data.get("automod_settings", {}).get(str(guild.id), True)
         if enabled is False:
-            return False
-        if self._is_immune(message, config):
+            # NSFW filtering is an independent owner-controlled module. Turning
+            # off general AutoMod must not silently disable it.
+            if config_nsfw:
+                nsfw_result = await self._ai_check(message, nsfw_only=True)
+                if nsfw_result:
+                    await self._punish(
+                        message, nsfw_result[0], nsfw_result[1], strike_scope=nsfw_result[2]
+                    )
+                    return True
             return False
 
         severity, reason = classify_local(message, config)
+        strike_scope = "general"
         modules = config.get("modules", {}) if isinstance(config.get("modules", {}), dict) else {}
         if severity is None and modules.get("spam", True) is not False:
             now = time.monotonic()
             key = (guild.id, message.author.id)
             if self.spam_cooldowns.get(key, 0.0) > now:
-                # Treat a continuous burst as one incident, but keep deleting
-                # additional messages during the short cleanup window.
                 try:
                     await message.delete()
                 except (discord.Forbidden, discord.NotFound, discord.HTTPException):
@@ -778,24 +807,20 @@ class AutoModEngine:
             elif duplicate_count >= 9:
                 severity, reason = "spam", "Repeated copy-paste spam (9+ matching messages)"
 
-        config_nsfw = bool(config.get("nsfw_enabled", False))
         if severity is None and (modules.get("ai", True) is not False or config_nsfw):
             ai_result = await self._ai_check(message)
             if ai_result:
-                severity, reason = ai_result
+                severity, reason, strike_scope = ai_result
         if severity is None:
             return False
         if severity == "spam":
             key = (guild.id, message.author.id)
             now = time.monotonic()
-            # Reserve this user's burst immediately, before the first await in
-            # the slow moderation handler, so rapid follow-up events cannot
-            # trigger another strike or timeout.
             self.spam_cooldowns[key] = now + 10
             self.messages.pop(key, None)
             await self._handle_spam_violation(message, reason)
         else:
-            await self._punish(message, severity, reason)
+            await self._punish(message, severity, reason, strike_scope=strike_scope)
         return True
 
 
@@ -807,6 +832,34 @@ class AutoModCog(commands.Cog):
 
     def cog_unload(self):
         self.prune_windows.cancel()
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before: discord.Message, after: discord.Message):
+        """Recheck edited content for NSFW violations without awarding XP twice."""
+        if not after.guild or after.author.bot:
+            return
+        if not after.content and not after.attachments and not after.embeds:
+            return
+
+        def revision(message: discord.Message):
+            attachments = tuple((item.id, item.size, item.filename) for item in message.attachments)
+            embeds = tuple(
+                (
+                    getattr(getattr(item, "image", None), "url", None),
+                    getattr(getattr(item, "thumbnail", None), "url", None),
+                )
+                for item in message.embeds
+            )
+            return message.content, attachments, embeds
+
+        if revision(before) == revision(after):
+            return
+        config = self.engine._config(after.guild.id)
+        if not config.get("nsfw_enabled") or self.engine._is_immune(after, config):
+            return
+        result = await self.engine._ai_check(after, nsfw_only=True)
+        if result:
+            await self.engine._punish(after, result[0], result[1], strike_scope=result[2])
 
     @tasks.loop(seconds=60)
     async def prune_windows(self):
@@ -1044,9 +1097,8 @@ async def automod_nsfw_on(interaction: discord.Interaction):
         return
     await interaction.response.defer(ephemeral=True, thinking=True)
     config["nsfw_enabled"] = True
-    _bot.store.data.setdefault("automod_settings", {})[str(interaction.guild_id)] = True
     await _bot.store.save()
-    await interaction.followup.send("✅ NSFW text and image filtering is enabled. The main AutoMod switch is also on.", ephemeral=True)
+    await interaction.followup.send("✅ NSFW text and image filtering is enabled independently of the general AutoMod switch.", ephemeral=True)
 
 
 @nsfw_group.command(name="off", description="Disable explicit text and image filtering.")
@@ -1102,7 +1154,6 @@ async def automod_nsfw_setup(
     await interaction.response.defer(ephemeral=True, thinking=True)
     config = _bot.store.data.setdefault("automod_config", {}).setdefault(str(interaction.guild_id), {})
     config["nsfw_enabled"] = True
-    _bot.store.data.setdefault("automod_settings", {})[str(interaction.guild_id)] = True
     config["nsfw_sexual_threshold"] = float(sexual_threshold)
     config["nsfw_minor_threshold"] = float(minors_threshold)
     _bot.store.data.setdefault("modlog_channels", {})[str(interaction.guild_id)] = str(log_channel.id)
@@ -1141,71 +1192,76 @@ async def automod_native_sync(interaction: discord.Interaction):
     if not guild.me.guild_permissions.manage_guild:
         await interaction.followup.send("I need Manage Server to inspect and manage native AutoMod rules.", ephemeral=True)
         return
-    try:
-        _, stored, owned, owned_by_id = await _managed_native_rules(guild)
-        config = _bot.store.data.setdefault("automod_config", {}).setdefault(str(guild.id), {})
-        alert_id = _bot.store.data.get("modlog_channels", {}).get(str(guild.id))
-        alert_channel = guild.get_channel(int(alert_id)) if alert_id else None
-        actions = [discord.AutoModRuleAction(type=discord.AutoModRuleActionType.block_message)]
-        if isinstance(alert_channel, discord.TextChannel):
-            actions.append(discord.AutoModRuleAction(
-                type=discord.AutoModRuleActionType.send_alert_message,
-                channel_id=alert_channel.id,
-            ))
-        exempt_roles = [guild.get_role(int(x)) for x in config.get("immune_roles", []) if str(x).isdigit()]
-        exempt_channels = [guild.get_channel(int(x)) for x in config.get("immune_channels", []) if str(x).isdigit()]
-        exempt_roles = [x for x in exempt_roles if x][:20]
-        exempt_channels = [x for x in exempt_channels if x][:50]
-
-        desired = [
-            ("PCE Managed Spam", discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.spam)),
-            ("PCE Managed Mentions", discord.AutoModTrigger(mention_limit=5, mention_raid_protection=True)),
-            ("PCE Managed Keywords", discord.AutoModTrigger(keyword_filter=config.get("native_keywords") or ["free nitro generator", "free nitro scam"])),
-        ]
-        changed = []
-        skipped = []
-        for name, trigger in desired:
-            rule = owned.get(name) or owned_by_id.get(str(stored.get(name, "")))
-            if rule is None:
-                # If a rule with the managed label belongs to another admin, never touch it.
-                conflict = next((r for r in await guild.fetch_automod_rules() if r.name == name), None)
-                if conflict is not None and conflict.creator_id != (_bot.user.id if _bot.user else 0):
-                    skipped.append(name + " (same-name rule owned by an administrator)")
-                    continue
-                rule = await guild.create_automod_rule(
-                    name=name,
-                    event_type=discord.AutoModRuleEventType.message_send,
-                    trigger=trigger,
-                    actions=actions,
-                    enabled=True,
-                    exempt_roles=exempt_roles,
-                    exempt_channels=exempt_channels,
-                    reason="PVPClub Empire managed native AutoMod synchronization",
-                )
-                changed.append("created " + name)
-            else:
-                await rule.edit(
-                    name=name,
-                    event_type=discord.AutoModRuleEventType.message_send,
-                    trigger=trigger,
-                    actions=actions,
-                    enabled=True,
-                    exempt_roles=exempt_roles,
-                    exempt_channels=exempt_channels,
-                    reason="PVPClub Empire managed native AutoMod synchronization",
-                )
-                changed.append("updated " + name)
-            stored[name] = str(rule.id)
-            await _bot.store.save()
-        await interaction.followup.send(
-            "✅ Native AutoMod sync finished.\n" +
-            ("\n".join(changed) if changed else "No managed rules changed.") +
-            ("\nSkipped: " + "; ".join(skipped) if skipped else ""),
-            ephemeral=True,
-        )
-    except (discord.Forbidden, discord.HTTPException, AttributeError, TypeError, ValueError):
-        log.exception("Native AutoMod synchronization failed in guild %s", guild.id)
-        await interaction.followup.send("Native AutoMod sync failed. Check Manage Server, discord.py version and channel/role configuration; details were logged.", ephemeral=True)
+    lock = _native_sync_locks.setdefault(guild.id, asyncio.Lock())
+    if lock.locked():
+        await interaction.followup.send("A native AutoMod synchronization is already running. Please wait for it to finish.", ephemeral=True)
+        return
+    async with lock:
+        try:
+            rules, stored, owned, owned_by_id = await _managed_native_rules(guild)
+            config = _bot.store.data.setdefault("automod_config", {}).setdefault(str(guild.id), {})
+            alert_id = _bot.store.data.get("modlog_channels", {}).get(str(guild.id))
+            alert_channel = guild.get_channel(int(alert_id)) if alert_id else None
+            actions = [discord.AutoModRuleAction(type=discord.AutoModRuleActionType.block_message)]
+            if isinstance(alert_channel, discord.TextChannel):
+                actions.append(discord.AutoModRuleAction(
+                    type=discord.AutoModRuleActionType.send_alert_message,
+                    channel_id=alert_channel.id,
+                ))
+            exempt_roles = [guild.get_role(int(x)) for x in config.get("immune_roles", []) if str(x).isdigit()]
+            exempt_channels = [guild.get_channel(int(x)) for x in config.get("immune_channels", []) if str(x).isdigit()]
+            exempt_roles = [x for x in exempt_roles if x][:20]
+            exempt_channels = [x for x in exempt_channels if x][:50]
+    
+            desired = [
+                ("PCE Managed Spam", discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.spam)),
+                ("PCE Managed Mentions", discord.AutoModTrigger(mention_limit=5, mention_raid_protection=True)),
+                ("PCE Managed Keywords", discord.AutoModTrigger(keyword_filter=config.get("native_keywords") or ["free nitro generator", "free nitro scam"])),
+            ]
+            changed = []
+            skipped = []
+            for name, trigger in desired:
+                rule = owned.get(name) or owned_by_id.get(str(stored.get(name, "")))
+                if rule is None:
+                    # If a rule with the managed label belongs to another admin, never touch it.
+                    conflict = next((r for r in rules if r.name == name), None)
+                    if conflict is not None and conflict.creator_id != (_bot.user.id if _bot.user else 0):
+                        skipped.append(name + " (same-name rule owned by an administrator)")
+                        continue
+                    rule = await guild.create_automod_rule(
+                        name=name,
+                        event_type=discord.AutoModRuleEventType.message_send,
+                        trigger=trigger,
+                        actions=actions,
+                        enabled=True,
+                        exempt_roles=exempt_roles,
+                        exempt_channels=exempt_channels,
+                        reason="PVPClub Empire managed native AutoMod synchronization",
+                    )
+                    changed.append("created " + name)
+                else:
+                    await rule.edit(
+                        name=name,
+                        event_type=discord.AutoModRuleEventType.message_send,
+                        trigger=trigger,
+                        actions=actions,
+                        enabled=True,
+                        exempt_roles=exempt_roles,
+                        exempt_channels=exempt_channels,
+                        reason="PVPClub Empire managed native AutoMod synchronization",
+                    )
+                    changed.append("updated " + name)
+                stored[name] = str(rule.id)
+                await _bot.store.save()
+            await interaction.followup.send(
+                "✅ Native AutoMod sync finished.\n" +
+                ("\n".join(changed) if changed else "No managed rules changed.") +
+                ("\nSkipped: " + "; ".join(skipped) if skipped else ""),
+                ephemeral=True,
+            )
+        except (discord.Forbidden, discord.HTTPException, AttributeError, TypeError, ValueError):
+            log.exception("Native AutoMod synchronization failed in guild %s", guild.id)
+            await interaction.followup.send("Native AutoMod sync failed. Check Manage Server, discord.py version and channel/role configuration; details were logged.", ephemeral=True)
 
 
 @automod_group.command(name="native-status", description="Inspect PVPClub Empire native Discord AutoMod rules.")

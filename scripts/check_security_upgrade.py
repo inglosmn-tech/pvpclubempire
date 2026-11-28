@@ -52,6 +52,14 @@ def main() -> None:
     assert security._parse_duration("0m") is None
     assert security._parse_duration("1 week") is None
 
+    # Image moderation validates actual file signatures instead of trusting MIME labels.
+    assert automod._image_signature_matches(b"\xff\xd8\xffsample", "image/jpeg")
+    assert automod._image_signature_matches(b"\x89PNG\r\n\x1a\nsample", "image/png")
+    assert automod._image_signature_matches(b"RIFF0000WEBPsample", "image/webp")
+    assert automod._image_signature_matches(b"GIF89asample", "image/gif")
+    assert not automod._image_signature_matches(b"not an image", "image/png")
+    assert not automod._image_signature_matches(b"\x89PNG\r\n\x1a\nsample", "image/jpeg")
+
     # Every generated arithmetic challenge has an answer matching its expression.
     for _ in range(100):
         question, answer = security._challenge()

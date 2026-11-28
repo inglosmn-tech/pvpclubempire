@@ -341,6 +341,14 @@ class SecurityCog(commands.Cog):
                 "SELECT channel_id,permissions FROM pvpclub_quarantine_overwrites WHERE guild_id=$1 AND member_id=$2 AND scope=$3",
                 guild.id, member.id, scope,
             )
+            active = await pool.fetchrow(
+                "SELECT bypass_channel_id FROM pvpclub_active_quarantines WHERE guild_id=$1 AND member_id=$2 AND scope=$3",
+                guild.id, member.id, scope,
+            )
+            bypass_id = int(active["bypass_channel_id"]) if active and active["bypass_channel_id"] else None
+            if bypass_id is None and scope == "raid":
+                configured = self.raid_config(guild.id).get("verification_channel_id")
+                bypass_id = int(configured) if str(configured or "").isdigit() else None
             try:
                 for row in rows:
                     channel = guild.get_channel(int(row["channel_id"]))
@@ -349,12 +357,25 @@ class SecurityCog(commands.Cog):
                     saved = row["permissions"]
                     if isinstance(saved, str):
                         saved = json.loads(saved)
+                    if not isinstance(saved, dict):
+                        raise ValueError("Invalid saved quarantine permission snapshot")
                     overwrite = channel.overwrites_for(member)
-                    for name, value in saved.items():
-                        if hasattr(overwrite, name):
-                            setattr(overwrite, name, value)
-                    # Also handle older partial snapshots safely: only delete the
-                    # member overwrite when every permission is actually unset.
+
+                    # Restore only permission bits quarantine itself changed.
+                    # If an administrator changed one while the member was
+                    # quarantined, preserve that newer value.
+                    imposed = {name: False for name in LOCKED_PERMISSIONS}
+                    if channel.id == bypass_id:
+                        imposed.update({
+                            "view_channel": True,
+                            "read_message_history": True,
+                            "send_messages": False,
+                            "create_instant_invite": False,
+                        })
+                    for name in LOCKED_PERMISSIONS:
+                        if hasattr(overwrite, name) and getattr(overwrite, name) == imposed.get(name, False):
+                            setattr(overwrite, name, saved.get(name))
+
                     has_any_overwrite = any(
                         getattr(overwrite, name, None) is not None
                         for name in discord.Permissions.VALID_FLAGS
@@ -846,7 +867,9 @@ class SecurityCog(commands.Cog):
         window = int(config.get("window_seconds", 10))
         while bucket and now - bucket[0][0] > window:
             bucket.popleft()
-        bucket.append((now, member.id))
+        # Ignore duplicate gateway deliveries for a member already in this window.
+        if member.id not in {user_id for _, user_id in bucket}:
+            bucket.append((now, member.id))
         ends = _utc(config.get("ends_at"))
         active = bool(config.get("active")) and ends and ends > discord.utils.utcnow()
         triggered = not active and len(bucket) >= int(config.get("threshold", 10))
