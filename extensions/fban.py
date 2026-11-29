@@ -180,7 +180,7 @@ class FbanCog(commands.Cog):
             if role.is_default() or role.managed:
                 continue
             perms = role.permissions
-            if perms.administrator or perms.manage_guild or perms.manage_channels or perms.moderate_members:
+            if perms.administrator or perms.manage_guild or perms.manage_channels or perms.moderate_members or perms.manage_messages:
                 overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
         return overwrites
 
@@ -411,6 +411,13 @@ class FbanCog(commands.Cog):
                     return
             stage = session.get("stage")
             if stage in {"starting", "countdown"}:
+                # A restart can happen after the session was persisted but before role changes finished.
+                if stage == "starting":
+                    roles = await self._roles_from_session(guild, session)
+                    if roles and roles["restricted"] not in member.roles:
+                        await self._apply_countdown_roles(member, roles)
+                        session["stage"] = "countdown"
+                        await self._save()
                 if now >= float(session.get("countdown_until", now)):
                     try:
                         roles = await self._roles_from_session(guild, session)
