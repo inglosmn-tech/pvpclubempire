@@ -62,6 +62,7 @@ def default_data() -> dict[str, Any]:
         "bot_approval_channels": {}, "raid_config": {},
         "automod_strikes": {}, "automod_spam_events": {}, "meow_role_config": {}, "suggestion_channels": {},
         "welcome_channels": {}, "autoroles": {}, "birthday_channels": {},
+        "fban_sessions": {}, "fban_role_ids": {},
         "level_config": {}, "storage_meta": {"updated_at": 0.0},
     }
 
@@ -898,7 +899,7 @@ class EmpireBot(commands.Bot):
             log.info("Removed obsolete legacy tier and ELO data from persistent storage.")
         # New subsystems are loaded as extensions so moderation/community/leveling
         # stay separated from the existing bot core.
-        for extension in ("extensions.automod", "extensions.security", "extensions.community", "extensions.leveling", "extensions.pvpclubtiers"):
+        for extension in ("extensions.automod", "extensions.security", "extensions.community", "extensions.leveling", "extensions.pvpclubtiers", "extensions.fban"):
             await self.load_extension(extension)
         await self.start_status_site()
         # Persistent views have stable custom IDs and no timeout.
@@ -1588,38 +1589,6 @@ async def tierwatchlist(interaction: discord.Interaction):
 
 
 
-@bot.tree.command(name="fban", description="Run a timed PVPClub Empire moderation simulation.")
-@app_commands.guild_only()
-@app_commands.checks.has_permissions(moderate_members=True)
-async def fban(interaction: discord.Interaction, member: discord.Member, reason: str = "Staff review"):
-    """A harmless bot-branded countdown; it never bans, kicks or times out anyone."""
-    reason = reason.strip()[:300] or "Staff review"
-    case_id = str(interaction.id)[-8:]
-    e = embed(
-        "🚨 PVPClub Empire • Enforcement Notice",
-        f"**Member:** {discord.utils.escape_markdown(str(member))}\n"
-        f"**Review reference:** `PC-{case_id}`\n"
-        f"**Reason:** {discord.utils.escape_markdown(reason)}\n\n"
-        "A moderation review countdown has started.\n"
-        "**Resolution in:** 30 seconds",
-        RED,
-    )
-    e.set_thumbnail(url=member.display_avatar.url)
-    e.set_footer(text="PVPClub Empire • timed server-side simulation • no Discord action is applied")
-    await interaction.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
-    try:
-        msg = await interaction.original_response()
-        await asyncio.sleep(30)
-        resolved = embed(
-            "✅ PVPClub Empire • Review completed",
-            f"The review for **{discord.utils.escape_markdown(str(member))}** has concluded.\n\n"
-            "No ban, kick or timeout was applied.",
-            GREEN,
-        )
-        resolved.set_footer(text=f"Reference PC-{case_id} • no account action was applied")
-        await msg.edit(embed=resolved)
-    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-        log.warning("Could not update timed moderation simulation %s", case_id)
 
 
 @bot.tree.command(name="howgay", description="Learn why the bot won't guess someone's sexuality.")
