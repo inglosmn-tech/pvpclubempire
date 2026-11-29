@@ -325,6 +325,39 @@ class FbanCog(commands.Cog):
             else:
                 await channel.set_permissions(member, overwrite=current, reason="Restore original member channel permissions")
 
+    async def _clear_appeal_channel(self, guild: discord.Guild, session: dict[str, Any]) -> None:
+        channel_id = session.get("appeal_channel_id")
+        if not channel_id:
+            return
+        channel = guild.get_channel(int(channel_id))
+        if not isinstance(channel, discord.TextChannel):
+            return
+
+        # Do not erase another member's active request if two reviews overlap.
+        other_active = any(
+            other is not session
+            and int(other.get("guild_id", 0)) == guild.id
+            and int(other.get("appeal_channel_id") or 0) == channel.id
+            and other.get("stage") not in {"completed"}
+            for other in self._sessions().values()
+        )
+        target_id = int(session["user_id"])
+        appeal_message_id = int(session.get("appeal_message_id") or 0)
+        try:
+            if not other_active:
+                # This is the dedicated request channel: clear its old conversation after restoration.
+                await channel.purge(limit=None, bulk=False, reason="Clear completed member access request")
+            else:
+                # Preserve any other member's still-active appeal.
+                async for message in channel.history(limit=None):
+                    if message.id == appeal_message_id or message.author.id == target_id:
+                        try:
+                            await message.delete(reason="Clear completed member access request")
+                        except discord.NotFound:
+                            pass
+        except (discord.Forbidden, discord.HTTPException):
+            log.warning("Could not fully clear access-request channel %s after case %s", channel.id, session.get("case_id"), exc_info=True)
+
     async def _restore_locked(self, guild: discord.Guild, session: dict[str, Any], manual: bool) -> bool:
         session["stage"] = "restoring"
         session["restore_reason"] = "manual" if manual else "automatic"
@@ -353,21 +386,7 @@ class FbanCog(commands.Cog):
             session["completed_at"] = time.time()
             await self._save()
             await self._edit_announcement(guild, session, _completed_embed(member.id, session, manual))
-            appeal_id = session.get("appeal_message_id")
-            appeal_channel = guild.get_channel(int(session.get("appeal_channel_id", 0)))
-            if appeal_id and isinstance(appeal_channel, discord.TextChannel):
-                try:
-                    appeal_message = await appeal_channel.fetch_message(int(appeal_id))
-                    await appeal_message.edit(
-                        embed=discord.Embed(
-                            title="✅ Access Restored",
-                            description="Your roles and channel access have been restored. Welcome back!",
-                            color=discord.Color.green(),
-                        ),
-                        view=None,
-                    )
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                    log.warning("Could not update access request message for %s", session["user_id"])
+            await self._clear_appeal_channel(guild, session)
             log.info("Restored member %s in guild %s", session["user_id"], guild.id)
             return True
         except (discord.Forbidden, discord.HTTPException, RuntimeError):
@@ -461,7 +480,7 @@ class FbanCog(commands.Cog):
     @app_commands.command(name="fban", description="Start a timed security enforcement sequence for a member.")
     @app_commands.guild_only()
     @app_commands.checks.has_permissions(moderate_members=True)
-    @app_commands.checks.bot_has_permissions(manage_roles=True, manage_channels=True)
+    @app_commands.checks.bot_has_permissions(manage_roles=True, manage_channels=True, manage_messages=True)
     @app_commands.describe(member="Member to place under review", reason="Reason shown in the enforcement notice")
     async def fban(self, interaction: discord.Interaction, member: discord.Member, reason: str = "Security review"):
         guild = interaction.guild
