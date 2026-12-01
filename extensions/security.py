@@ -1,4 +1,4 @@
-"""Persistent bot approval, raid verification and temporary-role management."""
+"""Raid verification and temporary-role management."""
 from __future__ import annotations
 
 import asyncio
@@ -75,48 +75,6 @@ def _answer_hash(salt: str, answer: str) -> str:
     return hashlib.sha256((salt + ":" + answer.strip()).encode("utf-8")).hexdigest()
 
 
-class BotApprovalView(discord.ui.View):
-    def __init__(self, cog, guild_id: int, bot_id: int, *, disabled: bool = False):
-        super().__init__(timeout=None)
-        self.cog = cog
-        self.guild_id = guild_id
-        self.bot_id = bot_id
-        approve = discord.ui.Button(
-            label="Approve Bot", style=discord.ButtonStyle.success,
-            custom_id=f"pce:bot:approve:{guild_id}:{bot_id}", disabled=disabled,
-        )
-        reject = discord.ui.Button(
-            label="Reject Bot", style=discord.ButtonStyle.danger,
-            custom_id=f"pce:bot:reject:{guild_id}:{bot_id}", disabled=disabled,
-        )
-        approve.callback = self._approve
-        reject.callback = self._reject
-        self.add_item(approve)
-        self.add_item(reject)
-
-    async def _decide(self, interaction, approved: bool):
-        if not interaction.guild or interaction.guild.id != self.guild_id or not _is_owner(interaction.guild, interaction.user):
-            await interaction.response.send_message("Only the actual server owner can approve or reject bots.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        review_message_id = interaction.message.id if interaction.message else None
-        ok, message = await self.cog.decide_bot(
-            interaction.guild, self.bot_id, approved, interaction.user, review_message_id
-        )
-        if ok and interaction.message:
-            try:
-                await interaction.message.edit(view=BotApprovalView(self.cog, self.guild_id, self.bot_id, disabled=True))
-            except discord.HTTPException:
-                log.exception("Could not disable bot review buttons for bot %s", self.bot_id)
-        await interaction.followup.send(message, ephemeral=True)
-
-    async def _approve(self, interaction):
-        await self._decide(interaction, True)
-
-    async def _reject(self, interaction):
-        await self._decide(interaction, False)
-
-
 class VerifyHumanModal(discord.ui.Modal, title="Human verification"):
     answer = discord.ui.TextInput(label="Answer", placeholder="Enter the number", min_length=1, max_length=5)
 
@@ -176,11 +134,6 @@ class SecurityCog(commands.Cog):
             log.error("Persistent Security features are disabled because PostgreSQL is unavailable.")
             return
         statements = [
-            """CREATE TABLE IF NOT EXISTS pvpclub_bot_approvals (
-                guild_id BIGINT NOT NULL, bot_id BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-                review_channel_id BIGINT, review_message_id BIGINT, invited_by BIGINT,
-                joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), approved_by BIGINT, decided_at TIMESTAMPTZ,
-                PRIMARY KEY (guild_id,bot_id))""",
             """CREATE TABLE IF NOT EXISTS pvpclub_quarantine_overwrites (
                 guild_id BIGINT NOT NULL, member_id BIGINT NOT NULL, scope TEXT NOT NULL,
                 channel_id BIGINT NOT NULL, permissions JSONB NOT NULL,
@@ -212,9 +165,6 @@ class SecurityCog(commands.Cog):
             await pool.execute(statement)
         # Re-register persistent interactive controls after a Render restart.
         try:
-            rows = await pool.fetch("SELECT guild_id,bot_id,review_message_id FROM pvpclub_bot_approvals WHERE status='pending' AND review_message_id IS NOT NULL")
-            for row in rows:
-                self.bot.add_view(BotApprovalView(self, int(row["guild_id"]), int(row["bot_id"])), message_id=int(row["review_message_id"]))
             rows = await pool.fetch("SELECT guild_id,member_id,panel_message_id FROM pvpclub_raid_verifications WHERE status IN ('pending','expired') AND panel_message_id IS NOT NULL")
             for row in rows:
                 self.bot.add_view(VerifyHumanView(self, int(row["guild_id"]), int(row["member_id"])), message_id=int(row["panel_message_id"]))
@@ -247,13 +197,13 @@ class SecurityCog(commands.Cog):
                 return
             except discord.HTTPException:
                 log.warning("Unable to DM server owner %s for security alert", guild.owner_id)
-        channel_id = self.bot.store.data.get("bot_approval_channels", {}).get(str(guild.id))
+        channel_id = self.bot.store.data.get("modlog_channels", {}).get(str(guild.id)) or self.bot.store.data.get("logs_channels", {}).get(str(guild.id))
         channel = guild.get_channel(int(channel_id)) if channel_id else None
         if isinstance(channel, discord.TextChannel):
             try:
                 await channel.send(f"⚠️ **{title}**\n{message[:1700]}", allowed_mentions=discord.AllowedMentions.none())
             except discord.HTTPException:
-                log.exception("Could not send owner security alert in guild %s", guild.id)
+                log.exception("Could not send security alert in guild %s", guild.id)
 
     async def modlog(self, guild, action, target, target_id, actor, actor_id, reason, details=None, color=0xFF647C):
         channel_id = (
@@ -430,324 +380,6 @@ class SecurityCog(commands.Cog):
         except Exception:
             log.exception("Could not apply quarantine permissions to newly created channel %s", channel.id)
 
-    async def bot_inviter(self, guild, member):
-        if not guild.me or not guild.me.guild_permissions.view_audit_log:
-            return None
-        try:
-            await asyncio.sleep(1)
-            async for entry in guild.audit_logs(limit=20, action=discord.AuditLogAction.bot_add):
-                if getattr(entry.target, "id", None) == member.id:
-                    return entry.user
-        except (discord.Forbidden, discord.HTTPException):
-            log.info("Bot add audit log unavailable for bot %s in guild %s", member.id, guild.id)
-        return None
-
-    @commands.command(name="botapprovalsetup")
-    @commands.guild_only()
-    async def botapprovalsetup(self, ctx, channel: discord.TextChannel):
-        if not _is_owner(ctx.guild, ctx.author):
-            await ctx.reply("Only the actual server owner can configure bot approval.", mention_author=False)
-            return
-        if self.pool() is None:
-            await ctx.reply("Bot approval requires PostgreSQL. Check DATABASE_URL.", mention_author=False)
-            return
-        bot_perms = ctx.guild.me.guild_permissions
-        perms = channel.permissions_for(ctx.guild.me)
-        if (not bot_perms.manage_roles or not bot_perms.kick_members
-                or not perms.view_channel or not perms.send_messages or not perms.embed_links):
-            await ctx.reply("I need Manage Roles and Kick Members, plus View Channel, Send Messages and Embed Links in that channel so I can quarantine or fail closed.", mention_author=False)
-            return
-
-        status_message = await ctx.reply("Scanning existing members so their current bots can be grandfathered in...", mention_author=False)
-        existing_bots = []
-        try:
-            async for existing in ctx.guild.fetch_members(limit=None):
-                if existing.bot:
-                    existing_bots.append(existing.id)
-        except (discord.Forbidden, discord.HTTPException):
-            await status_message.edit(
-                content="I couldn't scan every existing member. Enable the Server Members Intent and check my access, then run this setup again. Bot approval was not enabled."
-            )
-            return
-
-        self.config("bot_approval_channels")[str(ctx.guild.id)] = channel.id
-        await self.bot.store.save()
-        for bot_id in existing_bots:
-            await self.pool().execute(
-                """INSERT INTO pvpclub_bot_approvals (guild_id,bot_id,status,approved_by,decided_at)
-                   VALUES ($1,$2,'approved',$3,NOW()) ON CONFLICT (guild_id,bot_id) DO NOTHING""",
-                ctx.guild.id, bot_id, ctx.guild.owner_id,
-            )
-        await status_message.edit(
-            content=f"✅ Bot approval is configured in {channel.mention}. {len(existing_bots)} existing bots were grandfathered in."
-        )
-
-    async def ensure_pending_bot(
-        self, guild: discord.Guild, member: discord.Member,
-        channel: discord.TextChannel | None, review_message_id: int | None,
-        invited_by_id: int | None,
-    ) -> bool:
-        """Re-enforce a pending bot's restrictions and ensure its owner review panel exists."""
-        pool = self.pool()
-        if pool is None:
-            return False
-        review_lock = self.review_locks.setdefault((guild.id, member.id), asyncio.Lock())
-        async with review_lock:
-            if not isinstance(channel, discord.TextChannel):
-                await self.owner_alert(
-                    guild, "Bot approval channel unavailable",
-                    f"{member} ({member.id}) is pending approval but the configured review channel is missing. I am attempting to remove the bot.",
-                )
-                try:
-                    await member.kick(reason="PVPClub Empire bot approval channel is unavailable")
-                    await pool.execute(
-                        "UPDATE pvpclub_bot_approvals SET status='quarantine_failed',decided_at=NOW() WHERE guild_id=$1 AND bot_id=$2 AND status='pending'",
-                        guild.id, member.id,
-                    )
-                    await self.clear_quarantine_backups(guild.id, member.id, "bot")
-                except discord.HTTPException:
-                    log.exception("Could not remove bot %s after approval channel became unavailable", member.id)
-                return False
-
-            bypass_id = channel.id
-            missing_restrictions = False
-            for target_channel in guild.channels:
-                overwrite = target_channel.overwrites_for(member)
-                if target_channel.id == bypass_id:
-                    if overwrite.view_channel is not True or overwrite.send_messages is not False:
-                        missing_restrictions = True
-                        break
-                elif overwrite.view_channel is not False:
-                    missing_restrictions = True
-                    break
-
-            active = await pool.fetchval(
-                "SELECT 1 FROM pvpclub_active_quarantines WHERE guild_id=$1 AND member_id=$2 AND scope='bot'",
-                guild.id, member.id,
-            )
-            if not active or missing_restrictions:
-                if member.guild_permissions.administrator or not await self.quarantine(guild, member, "bot", bypass_id):
-                    await self.owner_alert(
-                        guild, "BOT QUARANTINE FAILED",
-                        f"Could not safely quarantine {member} ({member.id}). I am attempting to remove the bot; check Manage Roles, Kick Members and role hierarchy.",
-                    )
-                    try:
-                        await member.kick(reason="PVPClub Empire could not enforce bot approval quarantine")
-                        await pool.execute(
-                            "UPDATE pvpclub_bot_approvals SET status='quarantine_failed',decided_at=NOW() WHERE guild_id=$1 AND bot_id=$2 AND status='pending'",
-                            guild.id, member.id,
-                        )
-                        await self.clear_quarantine_backups(guild.id, member.id, "bot")
-                    except discord.HTTPException:
-                        log.exception("Could not remove unquarantinable bot %s", member.id)
-                    return False
-
-            if review_message_id:
-                try:
-                    old_message = await channel.fetch_message(int(review_message_id))
-                    self.bot.add_view(BotApprovalView(self, guild.id, member.id), message_id=old_message.id)
-                    return True
-                except discord.NotFound:
-                    log.info("Bot approval message %s was deleted; creating a new review panel.", review_message_id)
-                except discord.Forbidden:
-                    log.exception("Cannot access bot approval review message %s", review_message_id)
-                except discord.HTTPException:
-                    log.exception("Could not fetch bot approval review message %s", review_message_id)
-
-            inviter = guild.get_member(int(invited_by_id)) if invited_by_id else None
-            inviter_text = f"{inviter} ({inviter.id})" if inviter else (
-                f"Discord user ID {invited_by_id}" if invited_by_id else
-                "Unavailable (audit log permission or entry not available)"
-            )
-            e = discord.Embed(
-                title="🤖 Bot approval required",
-                description=f"{member.mention} is quarantined until the server owner decides.",
-                color=0xFFB347,
-            )
-            e.set_thumbnail(url=member.display_avatar.url)
-            e.add_field(name="Bot", value=f"{member} ({member.id})", inline=False)
-            e.add_field(name="Account created", value=member.created_at.strftime("%Y-%m-%d %H:%M UTC"), inline=True)
-            e.add_field(name="Bot account", value="Yes", inline=True)
-            e.add_field(name="Invited by", value=inviter_text, inline=False)
-            e.set_footer(text="Only the actual Discord server owner can approve or reject.")
-            try:
-                # Save the message ID before enabling the buttons so an old panel
-                # cannot approve/reject a newer request for the same bot.
-                message = await channel.send(embed=e)
-                await pool.execute(
-                    "UPDATE pvpclub_bot_approvals SET review_channel_id=$3,review_message_id=$4 WHERE guild_id=$1 AND bot_id=$2 AND status='pending'",
-                    guild.id, member.id, channel.id, message.id,
-                )
-                await message.edit(view=BotApprovalView(self, guild.id, member.id))
-                return True
-            except Exception:
-                log.exception("Could not publish bot approval panel for %s in guild %s", member.id, guild.id)
-                await self.owner_alert(
-                    guild, "Bot approval panel failed",
-                    f"{member} ({member.id}) remains quarantined, but I could not create its review panel in {channel.mention}.",
-                )
-                return False
-
-    async def handle_bot_join(self, member: discord.Member):
-        guild = member.guild
-        # Bot approval is opt-in. Do not affect bots until the owner configures it.
-        configured_channel = self.bot.store.data.get("bot_approval_channels", {}).get(str(guild.id))
-        if not configured_channel:
-            return False
-        pool = self.pool()
-        if pool is None:
-            await self.owner_alert(guild, "Bot approval unavailable", f"{member} ({member.id}) joined, but PostgreSQL is unavailable.")
-            try:
-                await member.kick(reason="PVPClub Empire cannot persist bot approval state")
-            except discord.HTTPException:
-                log.exception("Fail-closed bot kick failed for %s", member.id)
-                await self.owner_alert(guild, "Unapproved bot still present", f"Could not remove {member} ({member.id}); check Kick Members and role hierarchy.")
-            return True
-
-        row = await pool.fetchrow(
-            "SELECT status,review_channel_id,review_message_id,invited_by FROM pvpclub_bot_approvals WHERE guild_id=$1 AND bot_id=$2",
-            guild.id, member.id,
-        )
-        if row and row["status"] == "approved":
-            active = await pool.fetchval(
-                "SELECT 1 FROM pvpclub_active_quarantines WHERE guild_id=$1 AND member_id=$2 AND scope='bot'",
-                guild.id, member.id,
-            )
-            if active and not await self.restore_quarantine(guild, member, "bot"):
-                await self.owner_alert(guild, "Approved bot is still quarantined", f"Could not restore all saved permissions for {member} ({member.id}).")
-            return False
-        if row and row["status"] == "rejected":
-            try:
-                await member.kick(reason="Previously rejected by the server owner")
-            except discord.HTTPException:
-                log.exception("Previously rejected bot %s could not be kicked", member.id)
-                await self.owner_alert(guild, "Rejected bot rejoined", f"Could not kick {member} ({member.id}).")
-            return True
-
-        channel = guild.get_channel(int(configured_channel))
-        if not isinstance(channel, discord.TextChannel):
-            await self.owner_alert(
-                guild, "Bot approval channel missing",
-                f"Unapproved bot {member} ({member.id}) joined, but the configured approval channel is unavailable. I am attempting to remove it.",
-            )
-            try:
-                await member.kick(reason="PVPClub Empire bot approval channel is unavailable")
-            except discord.HTTPException:
-                log.exception("Could not kick bot %s without an available approval channel", member.id)
-                await self.owner_alert(guild, "Unapproved bot still present", f"Could not remove {member} ({member.id}); check Kick Members and role hierarchy.")
-            return True
-
-        # Persist pending state before Discord permission edits. The worker can
-        # complete quarantine and panel creation after any process interruption.
-        was_pending = bool(row and row["status"] == "pending")
-        await pool.execute(
-            """INSERT INTO pvpclub_bot_approvals
-               (guild_id,bot_id,status,review_channel_id,review_message_id,invited_by,joined_at)
-               VALUES ($1,$2,'pending',$3,NULL,NULL,NOW())
-               ON CONFLICT (guild_id,bot_id) DO UPDATE SET
-                 status='pending',review_channel_id=EXCLUDED.review_channel_id,
-                 review_message_id=CASE
-                   WHEN pvpclub_bot_approvals.status='pending'
-                   THEN pvpclub_bot_approvals.review_message_id ELSE NULL END,
-                 invited_by=NULL,joined_at=NOW()
-               WHERE pvpclub_bot_approvals.status <> 'approved'""",
-            guild.id, member.id, channel.id,
-        )
-        inviter = await self.bot_inviter(guild, member)
-        if inviter:
-            await pool.execute(
-                "UPDATE pvpclub_bot_approvals SET invited_by=$3 WHERE guild_id=$1 AND bot_id=$2 AND status='pending'",
-                guild.id, member.id, inviter.id,
-            )
-        pending = await pool.fetchrow(
-            "SELECT review_message_id,invited_by FROM pvpclub_bot_approvals WHERE guild_id=$1 AND bot_id=$2 AND status='pending'",
-            guild.id, member.id,
-        )
-        review_id = int(pending["review_message_id"]) if was_pending and pending and pending["review_message_id"] else None
-        invited_id = int(pending["invited_by"]) if pending and pending["invited_by"] else None
-        await self.ensure_pending_bot(guild, member, channel, review_id, invited_id)
-        # Pending or rejected bots must not receive autoroles or normal welcome panels.
-        return True
-
-    async def decide_bot(self, guild, bot_id: int, approved: bool, actor, review_message_id: int | None):
-        pool = self.pool()
-        row = await pool.fetchrow(
-            "SELECT status,review_message_id FROM pvpclub_bot_approvals WHERE guild_id=$1 AND bot_id=$2",
-            guild.id, bot_id,
-        )
-        if not row or row["status"] != "pending":
-            return False, "This bot has no pending approval request."
-        if not review_message_id or int(row["review_message_id"] or 0) != int(review_message_id):
-            return False, "This is an outdated approval panel. Use the latest bot approval message."
-        member = guild.get_member(bot_id)
-        if member is None:
-            try:
-                member = await guild.fetch_member(bot_id)
-            except discord.NotFound:
-                await pool.execute(
-                    "UPDATE pvpclub_bot_approvals SET status='left',decided_at=NOW() WHERE guild_id=$1 AND bot_id=$2 AND status='pending'",
-                    guild.id, bot_id,
-                )
-                return False, "That bot has already left the server."
-            except discord.HTTPException:
-                return False, "I could not fetch that bot. Please try again."
-
-        if approved:
-            result = await pool.execute(
-                """UPDATE pvpclub_bot_approvals SET status='approved',approved_by=$3,decided_at=NOW()
-                   WHERE guild_id=$1 AND bot_id=$2 AND status='pending'""",
-                guild.id, bot_id, actor.id,
-            )
-            if result.endswith(" 0"):
-                return False, "The approval state changed before this decision could be saved."
-            if not await self.restore_quarantine(guild, member, "bot"):
-                await pool.execute(
-                    """UPDATE pvpclub_bot_approvals SET status='pending',approved_by=NULL,decided_at=NULL
-                       WHERE guild_id=$1 AND bot_id=$2 AND status='approved' AND approved_by=$3""",
-                    guild.id, bot_id, actor.id,
-                )
-                approval_id = self.bot.store.data.get("bot_approval_channels", {}).get(str(guild.id))
-                await self.quarantine(guild, member, "bot", int(approval_id) if approval_id else None)
-                await self.owner_alert(guild, "Bot approval could not finish", f"{member} ({bot_id}) remains quarantined because permission restoration failed.")
-                return False, "I could not restore every saved permission. The bot remains quarantined."
-            await self.modlog(
-                guild, "Bot approved", str(member), bot_id, str(actor), actor.id,
-                "Approved by the actual server owner. No additional permissions were granted.",
-                color=0x57D69A,
-            )
-            return True, f"✅ {member} approved. Its previous channel permissions were restored; no new permissions were granted."
-
-        result = await pool.execute(
-            """UPDATE pvpclub_bot_approvals SET status='rejected',approved_by=$3,decided_at=NOW()
-               WHERE guild_id=$1 AND bot_id=$2 AND status='pending'""",
-            guild.id, bot_id, actor.id,
-        )
-        if result.endswith(" 0"):
-            return False, "The approval state changed before this decision could be saved."
-        try:
-            await member.kick(reason=f"Rejected by server owner {actor} ({actor.id})")
-        except discord.HTTPException:
-            log.exception("Could not kick rejected bot %s", bot_id)
-            await pool.execute(
-                """UPDATE pvpclub_bot_approvals SET status='pending',approved_by=NULL,decided_at=NULL
-                   WHERE guild_id=$1 AND bot_id=$2 AND status='rejected' AND approved_by=$3""",
-                guild.id, bot_id, actor.id,
-            )
-            return False, "I could not kick that bot. Check Kick Members and role hierarchy; it remains pending."
-        await pool.execute(
-            "DELETE FROM pvpclub_active_quarantines WHERE guild_id=$1 AND member_id=$2 AND scope='bot'",
-            guild.id, bot_id,
-        )
-        await pool.execute(
-            "DELETE FROM pvpclub_quarantine_overwrites WHERE guild_id=$1 AND member_id=$2 AND scope='bot'",
-            guild.id, bot_id,
-        )
-        await self.modlog(
-            guild, "Bot rejected and kicked", str(member), bot_id, str(actor), actor.id,
-            "Rejected by the actual server owner.",
-        )
-        return True, f"✅ {member} was rejected and kicked."
-
     def raid_config(self, guild_id: int) -> dict:
         configs = self.config("raid_config")
         config = configs.setdefault(str(guild_id), {})
@@ -821,8 +453,9 @@ class SecurityCog(commands.Cog):
         )
 
     async def handle_member_join(self, member: discord.Member) -> bool:
+        # Bot accounts do not require member raid-verification challenges.
         if member.bot:
-            return await self.handle_bot_join(member)
+            return False
         guild = member.guild
         pool = self.pool()
         # A previous member-specific overwrite may survive a departure if
@@ -1034,45 +667,22 @@ class SecurityCog(commands.Cog):
             log.info("Could not update verification panel for %s", member_id)
 
     async def handle_member_leave(self, member: discord.Member):
-        """Restore saved member overwrites so a rejoin starts from a clean permission state."""
+        """Restore saved raid-verification overwrites when a member leaves."""
         pool = self.pool()
         if pool is None:
             return
-        for scope in ("bot", "raid"):
-            try:
-                await self.restore_quarantine(member.guild, member, scope)
-            except Exception:
-                log.exception("Could not restore quarantine overwrites for departing member %s", member.id)
-        if member.bot:
-            try:
-                review = await pool.fetchrow(
-                    """SELECT review_channel_id,review_message_id FROM pvpclub_bot_approvals
-                       WHERE guild_id=$1 AND bot_id=$2 AND status='pending'""",
-                    member.guild.id, member.id,
-                )
-                if review and review["review_channel_id"] and review["review_message_id"]:
-                    review_channel = member.guild.get_channel(int(review["review_channel_id"]))
-                    if isinstance(review_channel, discord.TextChannel):
-                        try:
-                            old_message = await review_channel.fetch_message(int(review["review_message_id"]))
-                            await old_message.edit(view=BotApprovalView(self, member.guild.id, member.id, disabled=True))
-                        except discord.HTTPException:
-                            log.info("Could not disable departed bot's review panel for %s", member.id)
-            except Exception:
-                log.exception("Could not close the review panel for departing bot %s", member.id)
         try:
-            await pool.execute(
-                """UPDATE pvpclub_bot_approvals SET status='left'
-                   WHERE guild_id=$1 AND bot_id=$2 AND status='pending'""",
-                member.guild.id, member.id,
-            )
+            await self.restore_quarantine(member.guild, member, "raid")
+        except Exception:
+            log.exception("Could not restore raid quarantine overwrites for departing member %s", member.id)
+        try:
             await pool.execute(
                 """UPDATE pvpclub_raid_verifications SET status='left'
                    WHERE guild_id=$1 AND member_id=$2 AND status IN ('pending','expired')""",
                 member.guild.id, member.id,
             )
         except Exception:
-            log.exception("Could not persist departure state for security records of member %s", member.id)
+            log.exception("Could not persist raid-verification departure state for member %s", member.id)
 
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel):
@@ -1103,86 +713,6 @@ class SecurityCog(commands.Cog):
                         await self.restore_quarantine(guild, member, "raid")
             except Exception:
                 log.exception("Could not recover completed verifications after restart.")
-            # Recover pending bot approvals even if the process stopped before
-            # quarantine or review-panel creation completed.
-            try:
-                pending_bots = await pool.fetch(
-                    """SELECT guild_id,bot_id,review_channel_id,review_message_id,invited_by
-                       FROM pvpclub_bot_approvals WHERE status='pending'
-                       ORDER BY joined_at LIMIT 100"""
-                )
-                for row in pending_bots:
-                    guild = self.bot.get_guild(int(row["guild_id"]))
-                    if guild is None:
-                        continue
-                    member = guild.get_member(int(row["bot_id"]))
-                    if member is None:
-                        try:
-                            member = await guild.fetch_member(int(row["bot_id"]))
-                        except discord.NotFound:
-                            await pool.execute(
-                                "UPDATE pvpclub_bot_approvals SET status='left' WHERE guild_id=$1 AND bot_id=$2 AND status='pending'",
-                                guild.id, int(row["bot_id"]),
-                            )
-                            continue
-                        except discord.HTTPException:
-                            continue
-                    review_channel_id = row["review_channel_id"] or self.bot.store.data.get("bot_approval_channels", {}).get(str(guild.id))
-                    review_channel = guild.get_channel(int(review_channel_id)) if review_channel_id else None
-                    await self.ensure_pending_bot(
-                        guild, member, review_channel,
-                        int(row["review_message_id"]) if row["review_message_id"] else None,
-                        int(row["invited_by"]) if row["invited_by"] else None,
-                    )
-            except Exception:
-                log.exception("Could not recover pending bot approval requests.")
-    
-            try:
-                terminal_bots = await pool.fetch(
-                    """SELECT q.guild_id,q.member_id,a.status
-                       FROM pvpclub_active_quarantines q
-                       LEFT JOIN pvpclub_bot_approvals a
-                         ON a.guild_id=q.guild_id AND a.bot_id=q.member_id
-                       WHERE q.scope='bot' AND (a.status IS NULL OR a.status IN ('approved','rejected','quarantine_failed'))
-                       LIMIT 100"""
-                )
-                for item in terminal_bots:
-                    guild = self.bot.get_guild(int(item["guild_id"]))
-                    if guild is None:
-                        continue
-                    member = guild.get_member(int(item["member_id"]))
-                    if member is None:
-                        try:
-                            member = await guild.fetch_member(int(item["member_id"]))
-                        except discord.NotFound:
-                            # Keep backups so a bot that rejoins can have stale
-                            # member-specific quarantine overwrites restored.
-                            continue
-                        except discord.HTTPException:
-                            continue
-                    if item["status"] == "approved":
-                        await self.restore_quarantine(guild, member, "bot")
-                        continue
-                    # Rejected/quarantine-failed bots, or an orphan quarantine record
-                    # without a matching approval row, must not regain access.
-                    try:
-                        await member.kick(reason="PVPClub Empire recovered an unapproved bot after restart")
-                        await pool.execute(
-                            "DELETE FROM pvpclub_active_quarantines WHERE guild_id=$1 AND member_id=$2 AND scope='bot'",
-                            guild.id, member.id,
-                        )
-                        await pool.execute(
-                            "DELETE FROM pvpclub_quarantine_overwrites WHERE guild_id=$1 AND member_id=$2 AND scope='bot'",
-                            guild.id, member.id,
-                        )
-                        if item["status"] is None:
-                            await self.owner_alert(guild, "Orphaned bot quarantine", f"Kicked {member} ({member.id}) because its approval record was missing after a restart.")
-                    except discord.HTTPException:
-                        log.exception("Could not remove unapproved bot %s after restart", member.id)
-                        await self.owner_alert(guild, "Unapproved bot still present", f"Could not remove {member} ({member.id}) after restart. Check Kick Members and role hierarchy.")
-            except Exception:
-                log.exception("Could not reconcile terminal bot approval states.")
-    
             # Verification panels whose database record exists but panel send was
             # interrupted are recreated after a restart.
             try:
