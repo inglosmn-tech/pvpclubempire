@@ -163,7 +163,29 @@ class SecurityCog(commands.Cog):
         ]
         for statement in statements:
             await pool.execute(statement)
-        # Re-register persistent interactive controls after a Render restart.
+        # Restore any bot channel restrictions left by the removed approval feature.
+        # This is migration cleanup only; new bot joins are never gated or quarantined.
+        try:
+            legacy_rows = await pool.fetch(
+                "SELECT guild_id,member_id FROM pvpclub_active_quarantines WHERE scope='bot' LIMIT 500"
+            )
+            for legacy in legacy_rows:
+                guild = self.bot.get_guild(int(legacy["guild_id"]))
+                if guild is None:
+                    continue
+                member = guild.get_member(int(legacy["member_id"]))
+                if member is None:
+                    try:
+                        member = await guild.fetch_member(int(legacy["member_id"]))
+                    except discord.NotFound:
+                        continue
+                    except discord.HTTPException:
+                        continue
+                await self.restore_quarantine(guild, member, "bot")
+        except Exception:
+            log.exception("Could not clean up legacy bot-approval quarantines.")
+
+        # Re-register persistent raid-verification controls after a Render restart.
         try:
             rows = await pool.fetch("SELECT guild_id,member_id,panel_message_id FROM pvpclub_raid_verifications WHERE status IN ('pending','expired') AND panel_message_id IS NOT NULL")
             for row in rows:
@@ -453,11 +475,18 @@ class SecurityCog(commands.Cog):
         )
 
     async def handle_member_join(self, member: discord.Member) -> bool:
-        # Bot accounts do not require member raid-verification challenges.
-        if member.bot:
-            return False
         guild = member.guild
         pool = self.pool()
+        if member.bot:
+            # Clean up any legacy overwrite snapshot from the retired approval system.
+            if pool is not None:
+                active = await pool.fetchval(
+                    "SELECT 1 FROM pvpclub_active_quarantines WHERE guild_id=$1 AND member_id=$2 AND scope='bot'",
+                    guild.id, member.id,
+                )
+                if active and not await self.restore_quarantine(guild, member, "bot"):
+                    await self.owner_alert(guild, "Legacy bot restriction cleanup failed", f"Could not restore saved channel permissions for {member} ({member.id}).")
+            return False
         # A previous member-specific overwrite may survive a departure if
         # Discord rejected the cleanup while the user was leaving.
         if pool is not None:
@@ -671,10 +700,11 @@ class SecurityCog(commands.Cog):
         pool = self.pool()
         if pool is None:
             return
-        try:
-            await self.restore_quarantine(member.guild, member, "raid")
-        except Exception:
-            log.exception("Could not restore raid quarantine overwrites for departing member %s", member.id)
+        for scope in ("bot", "raid"):
+            try:
+                await self.restore_quarantine(member.guild, member, scope)
+            except Exception:
+                log.exception("Could not restore legacy/security quarantine overwrites for departing member %s", member.id)
         try:
             await pool.execute(
                 """UPDATE pvpclub_raid_verifications SET status='left'
