@@ -506,11 +506,7 @@ class CommunityCog(commands.Cog):
                 except Exception:
                     log.exception("Could not notify the owner about a join-security failure.")
                 should_fail_closed = False
-                if member.bot:
-                    should_fail_closed = bool(
-                        self.bot.store.data.get("bot_approval_channels", {}).get(str(member.guild.id))
-                    )
-                else:
+                if not member.bot:
                     try:
                         cfg = security.raid_config(member.guild.id)
                         recent_joins = security.join_windows.get(member.guild.id, ())
