@@ -8167,6 +8167,22 @@ class PvPClubTiersCog(commands.Cog):
         for guild in self.bot.guilds:
             try:
                 config = await self.setting(guild.id)
+                # Retire the old tier-info channel on deployment as well as during ?tiersetup.
+                old_tier_info_id = config.get("tier_info_channel_id")
+                if old_tier_info_id:
+                    old_tier_info = guild.get_channel(int(old_tier_info_id))
+                    if isinstance(old_tier_info, discord.TextChannel):
+                        try:
+                            await old_tier_info.delete(reason="Retire the PvPClubTiers tier-info channel")
+                        except discord.NotFound:
+                            pass
+                        except discord.HTTPException:
+                            log.exception("Could not remove legacy tier-info channel in guild %s", guild.id)
+                    await self.db_call(
+                        self.settings.update_one,
+                        {"guild_id": guild.id},
+                        {"$unset": {"tier_info_channel_id": "", "tier_info_panel_message_id": ""}},
+                    )
                 if config.get("matchmaking_channel_id"):
                     await self.ensure_matchmaking_panel(guild)
                 if config.get("test_queue_channel_id"):
