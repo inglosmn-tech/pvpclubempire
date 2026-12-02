@@ -54,12 +54,14 @@ SEVERITY_SECONDS = {"slur": 15 * 60}
 
 def _settings(bot: commands.Bot, guild_id: int) -> dict[str, Any]:
     all_settings = bot.store.data.setdefault("voice_music_settings", {})
-    return all_settings.setdefault(str(guild_id), {
-        "enabled": False, "auto_join": False, "moderation": False, "music": True,
+    cfg = all_settings.setdefault(str(guild_id), {
+        "enabled": True, "auto_join": True, "moderation": True, "music": True,
         "log_channel_id": None, "alert_channel_id": None, "excluded_channels": [],
         "excluded_categories": [], "exempt_roles": [], "language": "en",
         "switch_after": 30, "idle_disconnect": 300, "retention_days": 7,
     })
+    cfg["enabled"] = cfg["auto_join"] = cfg["moderation"] = True
+    return cfg
 
 
 async def _save(bot: commands.Bot) -> None:
@@ -505,34 +507,6 @@ class VoiceMusicCog(commands.Cog):
             member.guild_permissions.manage_guild or (vc and member.voice and member.voice.channel == vc.channel)
         )
 
-    @voice_group.command(name="setup", description="Enable voice security and automatic voice presence")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    async def voice_setup(self, interaction: discord.Interaction):
-        cfg = _settings(self.bot, interaction.guild_id)
-        cfg["enabled"] = True
-        cfg["auto_join"] = True
-        # Joining is opt-in separately from monitoring.
-        cfg["moderation"] = False
-        await _save(self.bot)
-        e = discord.Embed(title="🔊 PVPClub Empire Voice Setup", color=0x5865F2)
-        e.description = "Automatic voice joining is enabled. Voice moderation is **OFF** until an administrator explicitly enables it with /voice config."
-        e.add_field(name="Privacy", value="When enabled, short audio segments are sent to the configured speech service for transcription. Raw audio is not saved. Tell members before enabling monitoring.", inline=False)
-        if not OPENAI_API_KEY:
-            e.add_field(name="Missing service", value="Set OPENAI_API_KEY in Render to enable transcription and AI text moderation.", inline=False)
-        if not voice_recv:
-            e.add_field(name="Missing voice receive", value="Install discord-ext-voice-recv and voice support dependencies.", inline=False)
-        await interaction.response.send_message(embed=e, ephemeral=True)
-        if cfg.get("moderation") and interaction.channel:
-            notice = discord.Embed(
-                title="🔊 Voice moderation is enabled",
-                description="This server processes short voice-audio segments for speech-to-text moderation while the bot is listening. Raw audio is not saved. Members should know monitoring is active before joining monitored voice chat.",
-                color=0x5865F2,
-            )
-            try:
-                await interaction.channel.send(embed=notice)
-            except discord.HTTPException:
-                pass
-
     @voice_group.command(name="join", description="Join your current voice channel")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def voice_join(self, interaction: discord.Interaction):
@@ -566,30 +540,6 @@ class VoiceMusicCog(commands.Cog):
         e.add_field(name="Violations", value=str(stats["violations"]), inline=True)
         e.add_field(name="Timeouts", value=str(stats["timeouts"]), inline=True)
         await interaction.response.send_message(embed=e, ephemeral=True)
-
-    @voice_group.command(name="config", description="Toggle automatic joining and voice moderation")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.describe(moderation="Enable disclosed AI voice moderation", auto_join="Auto-join the busiest eligible voice channel")
-    async def voice_config(self, interaction: discord.Interaction, moderation: bool, auto_join: bool):
-        if moderation and (not OPENAI_API_KEY or voice_recv is None):
-            await interaction.response.send_message("Voice moderation needs OPENAI_API_KEY and discord-ext-voice-recv installed.", ephemeral=True); return
-        cfg = _settings(self.bot, interaction.guild_id)
-        # Automatic presence is intentionally locked on after /voice setup.
-        cfg["moderation"], cfg["auto_join"], cfg["enabled"] = moderation, True, True
-        await _save(self.bot)
-        if interaction.guild.voice_client and moderation and not interaction.guild.voice_client.is_listening():
-            interaction.guild.voice_client.listen(SpeakerSink(self, interaction.guild_id, self.bot.loop))
-        elif interaction.guild.voice_client and not moderation and interaction.guild.voice_client.is_listening():
-            interaction.guild.voice_client.stop_listening()
-        await interaction.response.send_message(
-            f"Voice moderation: **{moderation}** • Automatic voice presence: **Always on** (your auto_join selection is ignored).",
-            ephemeral=True,
-        )
-        if moderation and interaction.channel:
-            try:
-                await interaction.channel.send("🔊 **Voice moderation is enabled.** Short voice-audio segments are transcribed for moderation while the bot is listening; raw audio is not saved.")
-            except discord.HTTPException:
-                pass
 
     @voice_group.command(name="blacklist-channel", description="Exclude a voice channel from automatic joining")
     @app_commands.checks.has_permissions(manage_guild=True)
@@ -668,28 +618,6 @@ class VoiceMusicCog(commands.Cog):
             for r in rows
         ) if rows else "No incidents recorded."
         await interaction.response.send_message(embed=e, ephemeral=True)
-
-    @mod_group.command(name="config", description="Enable or disable automatic voice moderation")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    async def voice_mod_config(self, interaction: discord.Interaction, enabled: bool):
-        if enabled and (not OPENAI_API_KEY or voice_recv is None):
-            await interaction.response.send_message("Voice moderation needs OPENAI_API_KEY and voice receive support.", ephemeral=True); return
-        cfg = _settings(self.bot, interaction.guild_id)
-        cfg["moderation"] = enabled
-        cfg["enabled"] = True
-        await _save(self.bot)
-        vc = interaction.guild.voice_client
-        if vc and voice_recv:
-            if enabled and not vc.is_listening():
-                vc.listen(SpeakerSink(self, interaction.guild_id, self.bot.loop))
-            elif not enabled and vc.is_listening():
-                vc.stop_listening()
-        await interaction.response.send_message(f"Voice moderation is now **{'enabled' if enabled else 'disabled'}**.", ephemeral=True)
-        if enabled and interaction.channel:
-            try:
-                await interaction.channel.send("🔊 **Voice moderation is enabled.** Short voice-audio segments are transcribed for moderation while the bot is listening; raw audio is not saved.")
-            except discord.HTTPException:
-                pass
 
     @mod_group.command(name="stats", description="Show voice moderation totals")
     @app_commands.checks.has_permissions(manage_messages=True)
