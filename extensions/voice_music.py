@@ -61,7 +61,7 @@ def _settings(bot: commands.Bot, guild_id: int) -> dict[str, Any]:
         "enabled": False, "auto_join": False, "moderation": False, "music": True,
         "log_channel_id": None, "alert_channel_id": None, "excluded_channels": [],
         "excluded_categories": [], "exempt_roles": [], "language": "en",
-        "switch_after": 180, "idle_disconnect": 300, "retention_days": 7,
+        "switch_after": 30, "idle_disconnect": 300, "retention_days": 7,
     })
 
 
@@ -227,34 +227,9 @@ class VoiceMusicCog(commands.Cog):
                 return str(data.get("text", "")).strip() or None
 
     async def _classify(self, text: str) -> tuple[str | None, float]:
-        if _is_slur(text):
-            return "slur", 0.99
-        if not OPENAI_API_KEY:
-            return None, 0.0
-        timeout = aiohttp.ClientTimeout(total=12)
-        try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(
-                    "https://api.openai.com/v1/moderations",
-                    json={"model": "omni-moderation-latest", "input": text},
-                    headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-                ) as response:
-                    if response.status != 200:
-                        return None, 0.0
-                    payload = await response.json()
-            result = payload["results"][0]
-            scores = result.get("category_scores", {})
-            choices = [
-                ("threat", float(scores.get("hate/threatening", 0))),
-                ("hate", float(scores.get("hate", 0))),
-                ("harassment", float(scores.get("harassment", 0))),
-                ("disruption", float(scores.get("harassment/threatening", 0))),
-            ]
-            category, confidence = max(choices, key=lambda x: x[1])
-            return (category, confidence) if confidence >= 0.88 else (None, confidence)
-        except Exception:
-            log.exception("Voice text moderation request failed")
-            return None, 0.0
+        # Automatic timeouts are deliberately limited to configured N-word
+        # variants. Other moderation categories are not punishable by this system.
+        return ("slur", 0.99) if _is_slur(text) else (None, 0.0)
 
     def accept_pcm(self, guild_id: int, user_id: int, pcm: bytes):
         key = (guild_id, user_id)
@@ -293,9 +268,9 @@ class VoiceMusicCog(commands.Cog):
             if not transcript:
                 return
             category, confidence = await self._classify(transcript)
-            if not category:
+            if category != "slur":
                 return
-            duration = SEVERITY_SECONDS.get(category, 15 * 60)
+            duration = SEVERITY_SECONDS["slur"]
             pool = self._pool()
             if pool:
                 previous = await pool.fetchval(
@@ -324,7 +299,7 @@ class VoiceMusicCog(commands.Cog):
                 embed.add_field(name="Confidence", value=f"{confidence:.0%}", inline=True)
                 embed.add_field(name="Action", value=action, inline=False)
                 embed.set_footer(text="Audio is not retained. Transcription evidence is not stored.")
-                await self._log(guild, embed, alert=category in {"slur", "threat"})
+                await self._log(guild, embed, alert=True)
                 try:
                     await member.send(f"You were timed out in **{guild.name}** for a voice-chat moderation violation ({category}).")
                 except discord.HTTPException:
@@ -333,7 +308,7 @@ class VoiceMusicCog(commands.Cog):
                 log.warning("Missing permission to timeout voice offender %s in %s", user_id, guild_id)
                 await self._incident(guild_id, user_id, category, confidence, "permission-denied")
 
-    @tasks.loop(seconds=30)
+    @tasks.loop(seconds=15)
     async def auto_voice(self):
         if voice_recv is None:
             return
@@ -363,19 +338,23 @@ class VoiceMusicCog(commands.Cog):
                     continue
                 current_count = len([m for m in current.channel.members if not m.bot]) if current.channel else 0
                 best_count = len([m for m in best.members if not m.bot])
-                if best_count < current_count + 2:
+                if best_count < current_count + 1:
                     continue
                 candidate = self.switch_candidates.get(guild.id)
                 if not candidate or candidate[0] != best.id:
                     self.switch_candidates[guild.id] = (best.id, time.monotonic())
                     continue
-                if time.monotonic() - candidate[1] < int(cfg.get("switch_after", 180)):
-                    continue
-                if self.music[guild.id].current:
+                if time.monotonic() - candidate[1] < int(cfg.get("switch_after", 30)):
                     continue
                 try:
-                    await current.disconnect(force=True)
+                    # Moving preserves the active voice client and music playback.
+                    await current.move_to(best)
+                    self.switch_candidates.pop(guild.id, None)
+                    if cfg.get("moderation") and OPENAI_API_KEY and not current.is_listening():
+                        current.listen(SpeakerSink(self, guild.id, self.bot.loop))
+                    continue
                 except discord.HTTPException:
+                    log.exception("Could not move voice bot to busier channel in guild %s", guild.id)
                     continue
             try:
                 vc = await best.connect(cls=voice_recv.VoiceRecvClient)
@@ -572,10 +551,10 @@ class VoiceMusicCog(commands.Cog):
     @voice_group.command(name="leave", description="Disconnect the voice bot")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def voice_leave(self, interaction: discord.Interaction):
-        vc = interaction.guild.voice_client
-        if vc:
-            await vc.disconnect(force=True)
-        await interaction.response.send_message("Disconnected from voice.", ephemeral=True)
+        await interaction.response.send_message(
+            "Automatic voice presence is enabled. The bot will stay in the busiest eligible voice channel and reconnect if disconnected.",
+            ephemeral=True,
+        )
 
     @voice_group.command(name="status", description="Show voice moderation and connection status")
     async def voice_status(self, interaction: discord.Interaction):
@@ -598,13 +577,17 @@ class VoiceMusicCog(commands.Cog):
         if moderation and (not OPENAI_API_KEY or voice_recv is None):
             await interaction.response.send_message("Voice moderation needs OPENAI_API_KEY and discord-ext-voice-recv installed.", ephemeral=True); return
         cfg = _settings(self.bot, interaction.guild_id)
-        cfg["moderation"], cfg["auto_join"], cfg["enabled"] = moderation, auto_join, True
+        # Automatic presence is intentionally locked on after /voice setup.
+        cfg["moderation"], cfg["auto_join"], cfg["enabled"] = moderation, True, True
         await _save(self.bot)
         if interaction.guild.voice_client and moderation and not interaction.guild.voice_client.is_listening():
             interaction.guild.voice_client.listen(SpeakerSink(self, interaction.guild_id, self.bot.loop))
         elif interaction.guild.voice_client and not moderation and interaction.guild.voice_client.is_listening():
             interaction.guild.voice_client.stop_listening()
-        await interaction.response.send_message(f"Voice moderation: **{moderation}** • Auto-join: **{auto_join}**", ephemeral=True)
+        await interaction.response.send_message(
+            f"Voice moderation: **{moderation}** • Automatic voice presence: **Always on** (your auto_join selection is ignored).",
+            ephemeral=True,
+        )
         if moderation and interaction.channel:
             try:
                 await interaction.channel.send("🔊 **Voice moderation is enabled.** Short voice-audio segments are transcribed for moderation while the bot is listening; raw audio is not saved.")
