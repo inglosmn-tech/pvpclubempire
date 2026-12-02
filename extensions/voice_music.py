@@ -47,8 +47,7 @@ PCM_WIDTH = 2
 MAX_QUEUE = 100
 MAX_PLAYLIST = 50
 SLUR_PATTERNS = (
-    re.compile(r"(?<![a-z0-9])n[i1!|][gq]{1,2}[e3a@][r]?s?(?![a-z0-9])", re.I),
-    re.compile(r"(?<![a-z0-9])n[i1!|][gq]{1,2}[a@][h]?s?(?![a-z0-9])", re.I),
+    re.compile(r"(?<![a-z0-9])n[i1!|]g{2}[e3a@][r]?s?(?![a-z0-9])", re.I),
 )
 SEVERITY_SECONDS = {
     "slur": 15 * 60, "hate": 30 * 60, "threat": 60 * 60,
@@ -90,10 +89,11 @@ def _is_slur(text: str) -> bool:
     for index, token in enumerate(tokens):
         if _normalise(token) in variants:
             return True
-        if len(token) == 1 and index + 5 < len(tokens):
-            joined = "".join(tokens[index:index + 6])
-            if _normalise(joined) in variants:
-                return True
+        for width in range(2, 7):
+            pieces = tokens[index:index + width]
+            if len(pieces) == width and all(len(piece) <= 2 for piece in pieces):
+                if _normalise("".join(pieces)) in variants:
+                    return True
     return any(pattern.search(text) for pattern in SLUR_PATTERNS)
 
 
@@ -295,8 +295,16 @@ class VoiceMusicCog(commands.Cog):
             if not category:
                 return
             duration = SEVERITY_SECONDS.get(category, 15 * 60)
-            if category == "slur":
-                duration = 15 * 60
+            pool = self._pool()
+            if pool:
+                previous = await pool.fetchval(
+                    "SELECT COUNT(*) FROM pvpclub_voice_incidents WHERE guild_id=$1 AND user_id=$2 AND category=$3",
+                    guild_id, user_id, category,
+                )
+                if category == "slur":
+                    duration = (15 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60)[min(int(previous or 0), 3)]
+                elif int(previous or 0) >= 1:
+                    duration = min(duration * (2 ** min(int(previous), 3)), 24 * 60 * 60)
             try:
                 if member.id == guild.owner_id or member == guild.me or not guild.me.guild_permissions.moderate_members:
                     await self._incident(guild_id, user_id, category, confidence, "staff-review")
@@ -350,7 +358,8 @@ class VoiceMusicCog(commands.Cog):
                 if current.channel and current.channel.id == best.id:
                     continue
                 current_count = len([m for m in current.channel.members if not m.bot]) if current.channel else 0
-                if len(best.members) < current_count + 2:
+                best_count = len([m for m in best.members if not m.bot])
+                if best_count < current_count + 2:
                     continue
                 candidate = self.switch_candidates.get(guild.id)
                 if not candidate or candidate[0] != best.id:
@@ -526,6 +535,16 @@ class VoiceMusicCog(commands.Cog):
         if not voice_recv:
             e.add_field(name="Missing voice receive", value="Install discord-ext-voice-recv and voice support dependencies.", inline=False)
         await interaction.response.send_message(embed=e, ephemeral=True)
+        if cfg.get("moderation") and interaction.channel:
+            notice = discord.Embed(
+                title="🔊 Voice moderation is enabled",
+                description="This server processes short voice-audio segments for speech-to-text moderation while the bot is listening. Raw audio is not saved. Members should know monitoring is active before joining monitored voice chat.",
+                color=0x5865F2,
+            )
+            try:
+                await interaction.channel.send(embed=notice)
+            except discord.HTTPException:
+                pass
 
     @voice_group.command(name="join", description="Join your current voice channel")
     @app_commands.checks.has_permissions(manage_guild=True)
@@ -593,6 +612,22 @@ class VoiceMusicCog(commands.Cog):
         await _save(self.bot)
         await interaction.response.send_message(f"Allowed {channel.mention}.", ephemeral=True)
 
+    @voice_group.command(name="log-channel", description="Set the voice moderation log channel")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_log_channel(self, interaction: discord.Interaction, channel: discord.TextChannel):
+        cfg = _settings(self.bot, interaction.guild_id)
+        cfg["log_channel_id"] = channel.id
+        await _save(self.bot)
+        await interaction.response.send_message(f"Voice logs will be sent to {channel.mention}.", ephemeral=True)
+
+    @voice_group.command(name="alert-channel", description="Set the urgent voice moderation alert channel")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_alert_channel(self, interaction: discord.Interaction, channel: discord.TextChannel):
+        cfg = _settings(self.bot, interaction.guild_id)
+        cfg["alert_channel_id"] = channel.id
+        await _save(self.bot)
+        await interaction.response.send_message(f"Urgent voice alerts will be sent to {channel.mention}.", ephemeral=True)
+
     @voice_group.command(name="dashboard", description="Show voice moderation system health")
     async def voice_dashboard(self, interaction: discord.Interaction):
         cfg = _settings(self.bot, interaction.guild_id)
@@ -622,6 +657,38 @@ class VoiceMusicCog(commands.Cog):
         else:
             e.description = "\n".join(f"• **{r['category']}** — {r['action']} ({discord.utils.format_dt(r['created_at'], style='R')})" for r in rows)
         await interaction.response.send_message(embed=e, ephemeral=True)
+
+    @mod_group.command(name="review", description="Review the latest voice moderation incidents")
+    @app_commands.checks.has_permissions(manage_messages=True)
+    async def voice_review(self, interaction: discord.Interaction):
+        pool = self._pool()
+        if not pool:
+            await interaction.response.send_message("Persistent incident history is unavailable.", ephemeral=True); return
+        rows = await pool.fetch("""SELECT user_id,category,confidence,action,created_at FROM pvpclub_voice_incidents
+            WHERE guild_id=$1 ORDER BY created_at DESC LIMIT 10""", interaction.guild_id)
+        e = discord.Embed(title="Recent voice moderation incidents", color=0xE67E22)
+        e.description = "\\n".join(
+            f"• <@{r['user_id']}> — **{r['category']}** ({r['confidence']:.0%}) · {r['action']} · {discord.utils.format_dt(r['created_at'], style='R')}"
+            for r in rows
+        ) if rows else "No incidents recorded."
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
+    @mod_group.command(name="config", description="Enable or disable automatic voice moderation")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_mod_config(self, interaction: discord.Interaction, enabled: bool):
+        if enabled and (not OPENAI_API_KEY or voice_recv is None):
+            await interaction.response.send_message("Voice moderation needs OPENAI_API_KEY and voice receive support.", ephemeral=True); return
+        cfg = _settings(self.bot, interaction.guild_id)
+        cfg["moderation"] = enabled
+        cfg["enabled"] = True
+        await _save(self.bot)
+        vc = interaction.guild.voice_client
+        if vc and voice_recv:
+            if enabled and not vc.is_listening():
+                vc.listen(SpeakerSink(self, interaction.guild_id, self.bot.loop))
+            elif not enabled and vc.is_listening():
+                vc.stop_listening()
+        await interaction.response.send_message(f"Voice moderation is now **{'enabled' if enabled else 'disabled'}**.", ephemeral=True)
 
     @mod_group.command(name="stats", description="Show voice moderation totals")
     @app_commands.checks.has_permissions(manage_messages=True)
@@ -720,7 +787,8 @@ class VoiceMusicCog(commands.Cog):
         t = state.current
         elapsed = max(0, int(time.monotonic()-state.started_at))
         e = discord.Embed(title="🎵 Now Playing", description=f"[{t.title}]({t.webpage_url})", color=0x5865F2)
-        e.add_field(name="Progress", value=f"{elapsed//60:02}:{elapsed%60:02} / {f'{t.duration//60:02}:{t.duration%60:02}' if t.duration else 'LIVE'}")
+        total = f"{t.duration//60:02}:{t.duration%60:02}" if t.duration else "LIVE"
+        e.add_field(name="Progress", value=f"{elapsed//60:02}:{elapsed%60:02} / {total}")
         e.add_field(name="Queue", value=str(len(state.queue)))
         if t.thumbnail: e.set_thumbnail(url=t.thumbnail)
         await interaction.response.send_message(embed=e)
