@@ -1,4 +1,9 @@
 """Small deterministic tests for voice moderation text normalization."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from extensions.voice_music import _is_slur
 
 
