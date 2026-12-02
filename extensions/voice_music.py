@@ -75,7 +75,7 @@ MAX_PLAYLIST = 50
 SLUR_PATTERNS = (
     re.compile(r"(?<![a-z0-9])n[i1!|]g{2}[e3a@][r]?s?(?![a-z0-9])", re.I),
     # Whisper may censor the spoken slur as "N-word"; treat that transcript as a hit too.
-    re.compile(r"(?<![a-z0-9])n[\\s-]*word(?![a-z0-9])", re.I),
+    re.compile(r"(?<![a-z0-9])n[\s-]*word(?![a-z0-9])", re.I),
 )
 SEVERITY_SECONDS = {"slur": 15 * 60}
 
