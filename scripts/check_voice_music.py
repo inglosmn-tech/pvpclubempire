@@ -20,6 +20,9 @@ async def check_registration():
         await bot.load_extension("extensions.voice_music")
         for name in ("voice", "voice-mod", "music", "play"):
             assert bot.tree.get_command(name) is not None, f"Missing slash command: /{name}"
+        voice = bot.tree.get_command("voice")
+        assert voice is not None
+        assert not {command.name for command in voice.commands}.intersection({"setup", "config"}), "Obsolete voice setup/config commands must stay removed"
     finally:
         await bot.close()
 
@@ -27,7 +30,7 @@ async def check_registration():
 def main():
     positives = [
         "nigger", "NIGGA", "niggas", "n-i-g-g-e-r", "n i g g e r",
-        "n1gg3r", "you said nigga",
+        "n1gg3r", "you said nigga", "N-word", "n word",
     ]
     negatives = [
         "Niger", "Nigerian", "snigger", "bigger", "moderation discussion",
