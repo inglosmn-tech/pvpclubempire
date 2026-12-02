@@ -311,15 +311,17 @@ class VoiceMusicCog(commands.Cog):
             self.last_slur_action[action_key] = now
             duration = SEVERITY_SECONDS["slur"]
             pool = self._pool()
+            previous = 0
             if pool:
-                previous = await pool.fetchval(
-                    "SELECT COUNT(*) FROM pvpclub_voice_incidents WHERE guild_id=$1 AND user_id=$2 AND category=$3",
-                    guild_id, user_id, category,
-                )
-                if category == "slur":
-                    duration = (15 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60)[min(int(previous or 0), 3)]
-                elif int(previous or 0) >= 1:
-                    duration = min(duration * (2 ** min(int(previous), 3)), 24 * 60 * 60)
+                try:
+                    previous = await pool.fetchval(
+                        "SELECT COUNT(*) FROM pvpclub_voice_incidents WHERE guild_id=$1 AND user_id=$2 AND category=$3",
+                        guild_id, user_id, category,
+                    )
+                except Exception:
+                    # Database trouble must not silently disable the immediate safety action.
+                    log.exception("Could not read voice escalation history; applying first-offence timeout")
+            duration = (15 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60)[min(int(previous or 0), 3)]
             try:
                 if member.id == guild.owner_id or member == guild.me or not guild.me.guild_permissions.moderate_members:
                     await self._incident(guild_id, user_id, category, confidence, "staff-review")
