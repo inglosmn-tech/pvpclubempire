@@ -2,6 +2,7 @@
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -12,6 +13,9 @@ from extensions.voice_music import _is_slur
 
 async def check_registration():
     bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+    async def noop_save():
+        return None
+    bot.store = SimpleNamespace(pool=None, data={}, save=noop_save)
     try:
         await bot.load_extension("extensions.voice_music")
         for name in ("voice", "voice-mod", "music", "play"):
