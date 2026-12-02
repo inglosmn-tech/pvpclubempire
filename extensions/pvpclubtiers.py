@@ -6308,6 +6308,7 @@ class PvPClubTiersCog(commands.Cog):
                 ),
                 reason=f"Private {gamemode} test assigned to {interaction.user}",
             )
+            session_started_at = datetime.now(timezone.utc)
             ticket_doc = {
                 "ticket_id": ticket_id,
                 "guild_id": guild.id,
@@ -6317,11 +6318,15 @@ class PvPClubTiersCog(commands.Cog):
                 "status": "claimed",
                 "session_type": "queue",
                 "queue_id": entry["queue_id"],
-                "created_at": datetime.now(timezone.utc),
+                "created_at": session_started_at,
                 "claimed_by": interaction.user.id,
-                "claimed_at": datetime.now(timezone.utc),
+                "claimed_at": session_started_at,
                 "channel_id": channel.id,
                 "channelId": channel.id,
+                # First reminder at +10m; subsequent reminders are 1h, 2h, 4h...
+                "next_reminder_at": session_started_at + timedelta(minutes=10),
+                "reminder_interval_seconds": 3600,
+                "reminder_count": 0,
             }
             await self.db_call(self.tickets.insert_one, ticket_doc)
             ticket_inserted = True
@@ -7857,13 +7862,84 @@ class PvPClubTiersCog(commands.Cog):
         if changed:
             await self.refresh_test_queue_panel(guild)
 
+    async def send_due_test_session_reminders(self, guild: discord.Guild):
+        """Remind the player and assigned tester on an exponential schedule."""
+        now = datetime.now(timezone.utc)
+        active_tickets = await self.db_call(
+            lambda: list(self.tickets.find({
+                "guild_id": guild.id,
+                "session_type": "queue",
+                "status": "claimed",
+            }))
+        )
+        for ticket in active_tickets:
+            channel_id = ticket.get("channel_id") or ticket.get("channelId")
+            channel = guild.get_channel(int(channel_id or 0)) if channel_id else None
+            if not isinstance(channel, discord.TextChannel):
+                continue
+
+            next_reminder = ticket.get("next_reminder_at")
+            if not isinstance(next_reminder, datetime):
+                started_at = ticket.get("claimed_at") or ticket.get("created_at")
+                if not isinstance(started_at, datetime):
+                    continue
+                if started_at.tzinfo is None:
+                    started_at = started_at.replace(tzinfo=timezone.utc)
+                next_reminder = started_at + timedelta(minutes=10)
+                await self.db_call(
+                    self.tickets.update_one,
+                    {"ticket_id": ticket.get("ticket_id"), "status": "claimed", "next_reminder_at": {"$exists": False}},
+                    {"$set": {
+                        "next_reminder_at": next_reminder,
+                        "reminder_interval_seconds": 3600,
+                        "reminder_count": 0,
+                    }},
+                )
+            elif next_reminder.tzinfo is None:
+                next_reminder = next_reminder.replace(tzinfo=timezone.utc)
+
+            if next_reminder > now:
+                continue
+
+            player_id = int(ticket.get("discord_id", 0) or 0)
+            tester_id = int(ticket.get("claimed_by", 0) or 0)
+            mentions = [f"<@{uid}>" for uid in (player_id, tester_id) if uid]
+            allowed = discord.AllowedMentions(users=[
+                discord.Object(id=uid) for uid in (player_id, tester_id) if uid
+            ])
+            count = int(ticket.get("reminder_count", 0) or 0) + 1
+            interval = max(3600, int(ticket.get("reminder_interval_seconds", 3600) or 3600))
+            try:
+                await channel.send(
+                    f"⏰ **Test session reminder #{count}**\n"
+                    f"{' '.join(mentions)} — this **{ticket.get('gamemode', 'Minecraft PvP')}** test session is still open. "
+                    "Please continue the test or close the session when you're finished.",
+                    allowed_mentions=allowed,
+                )
+            except discord.HTTPException:
+                log.exception("Could not send test session reminder for ticket %s", ticket.get("ticket_id"))
+                continue
+
+            # The next interval doubles after every reminder: 1h, 2h, 4h, 8h...
+            await self.db_call(
+                self.tickets.update_one,
+                {"ticket_id": ticket.get("ticket_id"), "status": "claimed", "next_reminder_at": ticket.get("next_reminder_at")},
+                {"$set": {
+                    "next_reminder_at": now + timedelta(seconds=interval),
+                    "reminder_interval_seconds": interval * 2,
+                    "reminder_count": count,
+                    "last_reminder_at": now,
+                }},
+            )
+
     @tasks.loop(minutes=1)
     async def queue_recovery_watcher(self):
         for guild in list(self.bot.guilds):
             try:
                 await self.recover_interrupted_test_starts(guild)
+                await self.send_due_test_session_reminders(guild)
             except Exception:
-                log.exception("Could not recover interrupted test queue entries in guild %s", guild.id)
+                log.exception("Could not recover queue entries or send session reminders in guild %s", guild.id)
 
     @queue_recovery_watcher.before_loop
     async def before_queue_recovery_watcher(self):
