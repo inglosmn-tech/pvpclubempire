@@ -5025,6 +5025,7 @@ class PvPClubTiersCog(commands.Cog):
             )
             results = await self.find_channel(guild, "results", public_category)
             activity = await self.find_channel(guild, "tier-activity", public_category)
+            config = await self.setting(guild.id)
             old_tier_info_id = config.get("tier_info_channel_id")
             old_tier_info = guild.get_channel(int(old_tier_info_id)) if old_tier_info_id else None
             if old_tier_info is None:
