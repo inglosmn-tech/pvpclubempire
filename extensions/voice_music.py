@@ -242,6 +242,10 @@ class VoiceMusicCog(commands.Cog):
 
     async def _transcribe(self, pcm: bytes, language: str = "en") -> str | None:
         if not OPENAI_API_KEY:
+            self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
+            raise RuntimeError("OPENAI_API_KEY is not configured")
+        if not pcm or len(pcm) < int(PCM_RATE * PCM_CHANNELS * PCM_WIDTH * 0.1):
+            log.debug("Skipped an audio segment shorter than 100 ms")
             return None
         wav = io.BytesIO()
         with wave.open(wav, "wb") as out:
@@ -249,39 +253,62 @@ class VoiceMusicCog(commands.Cog):
             out.setsampwidth(PCM_WIDTH)
             out.setframerate(PCM_RATE)
             out.writeframes(pcm)
-        form = aiohttp.FormData()
-        form.add_field("file", wav.getvalue(), filename="voice.wav", content_type="audio/wav")
-        form.add_field("model", "whisper-1")
-        form.add_field("language", language[:12] or "en")
-        form.add_field("prompt", "Transcribe speech verbatim. Do not censor or omit profanity, slurs, or offensive words. Write the exact words spoken.")
-        timeout = aiohttp.ClientTimeout(total=25)
+        timeout = aiohttp.ClientTimeout(total=25, connect=8, sock_read=20)
+        headers = {"Authorization": f"Bearer {OPENAI_API_KEY}"}
+        last_error = None
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                "https://api.openai.com/v1/audio/transcriptions", data=form,
-                headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-            ) as response:
-                if response.status != 200:
-                    try:
-                        payload = await response.json()
-                    except Exception:
-                        payload = {}
-                    error = payload.get("error", {}) if isinstance(payload, dict) else {}
-                    error_type = str(error.get("type") or "unknown")
-                    error_code = str(error.get("code") or "unknown")
-                    message = str(error.get("message") or "")[:240]
-                    quota = response.status == 429 and (error_code in {"insufficient_quota", "billing_hard_limit_reached"} or error_type == "insufficient_quota")
-                    self.api_health.update({
-                        "status": "quota_exceeded" if quota else "error",
-                        "last_error": f"HTTP {response.status} · {error_type}/{error_code}" + (f" · {message}" if message else ""),
-                        "last_error_at": discord.utils.utcnow().isoformat(),
-                        "quota_exceeded": quota,
-                    })
-                    log.error("Voice transcription API failed: HTTP %s type=%s code=%s message=%s", response.status, error_type, error_code, message or "no message")
-                    raise RuntimeError(f"OpenAI transcription failed: HTTP {response.status} ({error_type}/{error_code})")
-                data = await response.json()
-                transcript = str(data.get("text", "")).strip() or None
-                self.api_health.update({"status": "working", "last_success_at": discord.utils.utcnow().isoformat(), "last_error": None, "quota_exceeded": False})
-                return transcript
+            for attempt in range(3):
+                form = aiohttp.FormData()
+                form.add_field("file", wav.getvalue(), filename="voice.wav", content_type="audio/wav")
+                form.add_field("model", "whisper-1")
+                form.add_field("language", language[:12] or "en")
+                form.add_field("prompt", "Transcribe speech verbatim. Do not censor or omit profanity, slurs, or offensive words. Write the exact words spoken.")
+                try:
+                    async with session.post("https://api.openai.com/v1/audio/transcriptions", data=form, headers=headers) as response:
+                        if response.status == 200:
+                            data = await response.json()
+                            transcript = str(data.get("text", "")).strip() or None
+                            self.api_health.update({"status": "working", "last_success_at": discord.utils.utcnow().isoformat(), "last_error": None, "quota_exceeded": False})
+                            return transcript
+                        try:
+                            payload = await response.json()
+                        except Exception:
+                            payload = {}
+                        error = payload.get("error", {}) if isinstance(payload, dict) else {}
+                        error_type = str(error.get("type") or "unknown")
+                        error_code = str(error.get("code") or "unknown")
+                        message = str(error.get("message") or "")[:240]
+                        quota = response.status == 429 and (error_code in {"insufficient_quota", "billing_hard_limit_reached"} or error_type == "insufficient_quota")
+                        detail = f"HTTP {response.status} · {error_type}/{error_code}" + (f" · {message}" if message else "")
+                        self.api_health.update({
+                            "status": "quota_exceeded" if quota else "error",
+                            "last_error": detail,
+                            "last_error_at": discord.utils.utcnow().isoformat(),
+                            "quota_exceeded": quota,
+                        })
+                        # Retry rate limits and transient server errors, but never
+                        # retry billing/authentication/invalid-request failures.
+                        retryable = (response.status >= 500) or (response.status == 429 and not quota and error_code in {"rate_limit_exceeded", "unknown"})
+                        if retryable and attempt < 2:
+                            retry_after = response.headers.get("Retry-After")
+                            try:
+                                delay = min(5.0, max(0.5, float(retry_after))) if retry_after else 1.0 * (attempt + 1)
+                            except ValueError:
+                                delay = 1.0 * (attempt + 1)
+                            log.warning("Voice transcription temporary API failure (%s); retrying in %.1fs", detail, delay)
+                            await asyncio.sleep(delay)
+                            continue
+                        log.error("Voice transcription API failed: %s", detail)
+                        raise RuntimeError(f"OpenAI transcription failed: {detail}")
+                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    last_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+                    self.api_health.update({"status": "network_error", "last_error": last_error, "last_error_at": discord.utils.utcnow().isoformat(), "quota_exceeded": False})
+                    if attempt < 2:
+                        await asyncio.sleep(0.75 * (attempt + 1))
+                        continue
+                    log.exception("Voice transcription network request failed after retries")
+                    raise RuntimeError(last_error) from exc
+        raise RuntimeError(last_error or "OpenAI transcription failed without a response")
 
     async def _classify(self, text: str) -> tuple[str | None, float]:
         # Automatic timeouts are deliberately limited to configured N-word
