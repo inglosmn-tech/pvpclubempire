@@ -41,7 +41,7 @@ def _countdown_embed(member: discord.Member, session: dict[str, Any], now: float
     embed = discord.Embed(
         title="🚨 PVPClub Empire • Security Enforcement",
         description=(
-            f"**Member:** {member.mention}\n"
+            f"**{member.mention} is getting banned in 30 seconds.**\n"
             f"**Reference:** PC-{session['case_id']}\n"
             f"**Reason:** {discord.utils.escape_markdown(session['reason'])}\n\n"
             f"**Status:** {status}\n"
