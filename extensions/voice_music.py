@@ -715,6 +715,53 @@ class VoiceMusicCog(commands.Cog):
         e.add_field(name="Timeouts", value=str(stats["timeouts"]), inline=True)
         await interaction.response.send_message(embed=e, ephemeral=True)
 
+    @voice_group.command(name="diagnostics", description="Run owner-only voice moderation health checks")
+    @app_commands.check(_is_bot_owner)
+    async def voice_diagnostics(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        cfg = _settings(self.bot, interaction.guild_id)
+        vc = guild.voice_client if guild else None
+        stats = self.stats[interaction.guild_id]
+        connected = bool(vc and vc.is_connected())
+        listening = bool(connected and getattr(vc, "is_listening", lambda: False)())
+        receive_installed = voice_recv is not None
+        key_present = bool(OPENAI_API_KEY)
+        api_test = "NOT TESTED"
+        if not key_present:
+            api_test = "MISSING OPENAI_API_KEY"
+            self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
+        else:
+            try:
+                # A one-second silent WAV verifies authentication, endpoint/model
+                # access and current quota without recording or retaining a member's speech.
+                await self._transcribe(bytes(PCM_RATE * PCM_CHANNELS * PCM_WIDTH), "en")
+                api_test = "REQUEST ACCEPTED"
+            except Exception as exc:
+                api_test = f"FAILED: {str(exc)[:180]}"
+        api_status = self.api_health.get("status", "not_checked")
+        me = guild.me if guild else None
+        permissions_ok = bool(me and me.guild_permissions.moderate_members)
+        hierarchy_ok = bool(me and guild and me.top_role > guild.default_role)
+        embed = discord.Embed(title="PVPClub Empire • Voice Diagnostics", color=0x5865F2)
+        embed.add_field(name="Voice connection", value="ONLINE" if connected else "OFFLINE", inline=True)
+        embed.add_field(name="Audio receiver", value="LISTENING" if listening else "NOT LISTENING", inline=True)
+        embed.add_field(name="Receive library", value="INSTALLED" if receive_installed else "MISSING", inline=True)
+        embed.add_field(name="Audio packets", value=str(stats["audio_packets"]), inline=True)
+        embed.add_field(name="Audio segments", value=str(stats["segments"]), inline=True)
+        embed.add_field(name="Successful transcriptions", value=str(stats["transcriptions"]), inline=True)
+        embed.add_field(name="OpenAI diagnostic", value=api_test[:1024], inline=False)
+        embed.add_field(name="API status", value=str(api_status).upper(), inline=True)
+        embed.add_field(name="Quota", value="EXCEEDED" if self.api_health.get("quota_exceeded") else "NOT REPORTED AS EXCEEDED" if api_test == "REQUEST ACCEPTED" else "UNKNOWN", inline=True)
+        embed.add_field(name="API errors", value=str(stats["api_errors"]), inline=True)
+        embed.add_field(name="Last audio", value=str(stats["last_audio"] or "Never"), inline=False)
+        embed.add_field(name="Last transcription", value=str(stats["last_transcription"] or "Never"), inline=False)
+        embed.add_field(name="Last API error", value=str(self.api_health.get("last_error") or "None")[:1000], inline=False)
+        embed.add_field(name="Moderate Members", value="OK" if permissions_ok else "MISSING", inline=True)
+        embed.add_field(name="Role hierarchy", value="CHECKED" if hierarchy_ok else "CHECK REQUIRED", inline=True)
+        embed.set_footer(text="The diagnostic sends one second of silence to verify the transcription API. No member audio is used.")
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
     @voice_group.command(name="blacklist-channel", description="Exclude a voice channel from automatic joining")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def voice_blacklist(self, interaction: discord.Interaction, channel: discord.VoiceChannel):
