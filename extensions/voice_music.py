@@ -200,7 +200,7 @@ class VoiceMusicCog(commands.Cog):
             except discord.HTTPException:
                 log.warning("Could not send voice moderation log in guild %s", guild.id)
 
-    async def _transcribe(self, pcm: bytes) -> str | None:
+    async def _transcribe(self, pcm: bytes, language: str = "en") -> str | None:
         if not OPENAI_API_KEY:
             return None
         wav = io.BytesIO()
@@ -212,7 +212,7 @@ class VoiceMusicCog(commands.Cog):
         form = aiohttp.FormData()
         form.add_field("file", wav.getvalue(), filename="voice.wav", content_type="audio/wav")
         form.add_field("model", "whisper-1")
-        form.add_field("language", "en")
+        form.add_field("language", language[:12] or "en")
         timeout = aiohttp.ClientTimeout(total=25)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
@@ -285,7 +285,7 @@ class VoiceMusicCog(commands.Cog):
                 return
             self.stats[guild_id]["segments"] += 1
             try:
-                transcript = await self._transcribe(pcm)
+                transcript = await self._transcribe(pcm, str(cfg.get("language", "en")))
             except Exception:
                 log.exception("Voice transcription failed for guild %s", guild_id)
                 return
@@ -344,6 +344,9 @@ class VoiceMusicCog(commands.Cog):
             for channel in guild.voice_channels:
                 if channel.id in cfg.get("excluded_channels", []) or (channel.category_id in cfg.get("excluded_categories", [])):
                     continue
+                everyone_perms = channel.permissions_for(guild.default_role)
+                if not everyone_perms.view_channel or not everyone_perms.connect:
+                    continue
                 if guild.afk_channel_id and channel.id == guild.afk_channel_id:
                     continue
                 humans = [m for m in channel.members if not m.bot]
@@ -377,6 +380,12 @@ class VoiceMusicCog(commands.Cog):
                 vc = await best.connect(cls=voice_recv.VoiceRecvClient)
                 if cfg.get("moderation") and OPENAI_API_KEY:
                     vc.listen(SpeakerSink(self, guild.id, self.bot.loop))
+                    notice_channel = guild.system_channel
+                    if notice_channel:
+                        try:
+                            await notice_channel.send("🔊 **PVPClub voice moderation is active** in " + best.mention + ". Short audio segments are transcribed for moderation; raw audio is not saved.")
+                        except discord.HTTPException:
+                            pass
             except Exception:
                 log.exception("Automatic voice join failed in guild %s", guild.id)
 
