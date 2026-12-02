@@ -534,10 +534,11 @@ class VoiceMusicCog(commands.Cog):
         cfg = _settings(self.bot, interaction.guild_id)
         cfg["enabled"] = True
         cfg["auto_join"] = True
-        cfg["moderation"] = bool(OPENAI_API_KEY and voice_recv)
+        # Joining is opt-in separately from monitoring.
+        cfg["moderation"] = False
         await _save(self.bot)
         e = discord.Embed(title="🔊 PVPClub Empire Voice Setup", color=0x5865F2)
-        e.description = "Automatic voice joining is enabled. Voice moderation is " + ("ready to configure." if cfg["moderation"] else "not active yet.")
+        e.description = "Automatic voice joining is enabled. Voice moderation is **OFF** until an administrator explicitly enables it with /voice config."
         e.add_field(name="Privacy", value="When enabled, short audio segments are sent to the configured speech service for transcription. Raw audio is not saved. Tell members before enabling monitoring.", inline=False)
         if not OPENAI_API_KEY:
             e.add_field(name="Missing service", value="Set OPENAI_API_KEY in Render to enable transcription and AI text moderation.", inline=False)
@@ -603,6 +604,11 @@ class VoiceMusicCog(commands.Cog):
         elif interaction.guild.voice_client and not moderation and interaction.guild.voice_client.is_listening():
             interaction.guild.voice_client.stop_listening()
         await interaction.response.send_message(f"Voice moderation: **{moderation}** • Auto-join: **{auto_join}**", ephemeral=True)
+        if moderation and interaction.channel:
+            try:
+                await interaction.channel.send("🔊 **Voice moderation is enabled.** Short voice-audio segments are transcribed for moderation while the bot is listening; raw audio is not saved.")
+            except discord.HTTPException:
+                pass
 
     @voice_group.command(name="blacklist-channel", description="Exclude a voice channel from automatic joining")
     @app_commands.checks.has_permissions(manage_guild=True)
@@ -698,6 +704,11 @@ class VoiceMusicCog(commands.Cog):
             elif not enabled and vc.is_listening():
                 vc.stop_listening()
         await interaction.response.send_message(f"Voice moderation is now **{'enabled' if enabled else 'disabled'}**.", ephemeral=True)
+        if enabled and interaction.channel:
+            try:
+                await interaction.channel.send("🔊 **Voice moderation is enabled.** Short voice-audio segments are transcribed for moderation while the bot is listening; raw audio is not saved.")
+            except discord.HTTPException:
+                pass
 
     @mod_group.command(name="stats", description="Show voice moderation totals")
     @app_commands.checks.has_permissions(manage_messages=True)
