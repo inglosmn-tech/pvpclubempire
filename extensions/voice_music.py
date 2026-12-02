@@ -73,6 +73,8 @@ MAX_QUEUE = 100
 MAX_PLAYLIST = 50
 SLUR_PATTERNS = (
     re.compile(r"(?<![a-z0-9])n[i1!|]g{2}[e3a@][r]?s?(?![a-z0-9])", re.I),
+    # Whisper may censor the spoken slur as "N-word"; treat that transcript as a hit too.
+    re.compile(r"(?<![a-z0-9])n[\\s-]*word(?![a-z0-9])", re.I),
 )
 SEVERITY_SECONDS = {"slur": 15 * 60}
 
@@ -176,6 +178,7 @@ class VoiceMusicCog(commands.Cog):
         self.audio_buffers: dict[tuple[int, int], bytearray] = defaultdict(bytearray)
         self.audio_last_sent: dict[tuple[int, int], float] = defaultdict(float)
         self.audio_locks: dict[tuple[int, int], asyncio.Lock] = {}
+        self.last_slur_action: dict[tuple[int, int], float] = {}
         self.stats: dict[int, dict[str, int]] = defaultdict(lambda: {"segments": 0, "violations": 0, "timeouts": 0, "warnings": 0})
         self.music: dict[int, MusicState] = defaultdict(MusicState)
         self.switch_candidates: dict[int, tuple[int, float]] = {}
@@ -275,8 +278,6 @@ class VoiceMusicCog(commands.Cog):
         if not cfg.get("moderation") or not OPENAI_API_KEY:
             return
         lock = self.audio_locks.setdefault((guild_id, user_id), asyncio.Lock())
-        if lock.locked():
-            return
         async with lock:
             guild = self.bot.get_guild(guild_id)
             member = guild.get_member(user_id) if guild else None
@@ -295,6 +296,13 @@ class VoiceMusicCog(commands.Cog):
             category, confidence = await self._classify(transcript)
             if category != "slur":
                 return
+            # Audio chunks overlap slightly to avoid losing words at boundaries;
+            # suppress duplicate actions for the same overlapping utterance.
+            action_key = (guild_id, user_id)
+            now = time.monotonic()
+            if now - self.last_slur_action.get(action_key, 0.0) < 8:
+                return
+            self.last_slur_action[action_key] = now
             duration = SEVERITY_SECONDS["slur"]
             pool = self._pool()
             if pool:
@@ -332,6 +340,12 @@ class VoiceMusicCog(commands.Cog):
             except discord.Forbidden:
                 log.warning("Missing permission to timeout voice offender %s in %s", user_id, guild_id)
                 await self._incident(guild_id, user_id, category, confidence, "permission-denied")
+            except discord.HTTPException:
+                log.exception("Discord rejected voice timeout for %s in guild %s", user_id, guild_id)
+                await self._incident(guild_id, user_id, category, confidence, "discord-api-error")
+            except Exception:
+                log.exception("Unexpected voice moderation failure for %s in guild %s", user_id, guild_id)
+                await self._incident(guild_id, user_id, category, confidence, "internal-error")
 
     @tasks.loop(seconds=15)
     async def auto_voice(self):
@@ -389,12 +403,12 @@ class VoiceMusicCog(commands.Cog):
             try:
                 vc = await best.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False, self_mute=False)
                 await self._ensure_listener(guild)
-                    notice_channel = guild.system_channel
-                    if notice_channel:
-                        try:
-                            await notice_channel.send("🔊 **PVPClub voice moderation is active** in " + best.mention + ". Short audio segments are transcribed for moderation; raw audio is not saved.")
-                        except discord.HTTPException:
-                            pass
+                notice_channel = guild.system_channel
+                if notice_channel:
+                    try:
+                        await notice_channel.send("🔊 **PVPClub voice moderation is active** in " + best.mention + ". Short audio segments are transcribed for moderation; raw audio is not saved.")
+                    except discord.HTTPException:
+                        pass
             except Exception:
                 log.exception("Automatic voice join failed in guild %s", guild.id)
 
