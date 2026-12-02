@@ -38,6 +38,9 @@ def main():
     for sample in negatives:
         assert not _is_slur(sample), f"Unexpected false positive: {sample!r}"
     assert set(SEVERITY_SECONDS) == {"slur"}, "Only slurs may trigger automatic timeouts"
+    source = (Path(__file__).resolve().parents[1] / "extensions" / "voice_music.py").read_text(encoding="utf-8")
+    assert "guild.afk_channel and channel.id == guild.afk_channel.id" in source
+    assert "guild.afk_channel_id" not in source, "Invalid discord.py AFK channel attribute would stop auto-join"
     classifier = object.__new__(VoiceMusicCog)
     assert asyncio.run(classifier._classify("you said nigga"))[0] == "slur"
     assert asyncio.run(classifier._classify("I will hurt you"))[0] is None
