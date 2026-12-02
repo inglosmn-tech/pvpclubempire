@@ -49,10 +49,7 @@ MAX_PLAYLIST = 50
 SLUR_PATTERNS = (
     re.compile(r"(?<![a-z0-9])n[i1!|]g{2}[e3a@][r]?s?(?![a-z0-9])", re.I),
 )
-SEVERITY_SECONDS = {
-    "slur": 15 * 60, "hate": 30 * 60, "threat": 60 * 60,
-    "harassment": 15 * 60, "disruption": 5 * 60,
-}
+SEVERITY_SECONDS = {"slur": 15 * 60}
 
 
 def _settings(bot: commands.Bot, guild_id: int) -> dict[str, Any]:
@@ -314,7 +311,7 @@ class VoiceMusicCog(commands.Cog):
             return
         for guild in self.bot.guilds:
             cfg = _settings(self.bot, guild.id)
-            if not cfg.get("enabled") or not cfg.get("auto_join"):
+            if not cfg.get("enabled"):
                 continue
             candidates = []
             for channel in guild.voice_channels:
