@@ -1,7 +1,7 @@
 """Voice safety and music tools for PVPClub Empire.
 
-Voice reception is opt-in and visibly announced. Audio is held in short in-memory
-per-speaker buffers, transcribed, then discarded; raw audio is never persisted.
+Voice moderation is always active when receive and transcription dependencies
+are available. Audio is buffered briefly per speaker and discarded.
 """
 from __future__ import annotations
 
@@ -334,6 +334,11 @@ class VoiceMusicCog(commands.Cog):
             current = guild.voice_client
             if current and current.is_connected():
                 if current.channel and current.channel.id == best.id:
+                    try:
+                        await guild.change_voice_state(channel=current.channel, self_deaf=False, self_mute=False)
+                    except discord.HTTPException:
+                        log.exception("Could not clear self-deafen state in guild %s", guild.id)
+                    await self._ensure_listener(guild)
                     continue
                 current_count = len([m for m in current.channel.members if not m.bot]) if current.channel else 0
                 best_count = len([m for m in best.members if not m.bot])
@@ -348,17 +353,16 @@ class VoiceMusicCog(commands.Cog):
                 try:
                     # Moving preserves the active voice client and music playback.
                     await current.move_to(best)
+                    await guild.change_voice_state(channel=best, self_deaf=False, self_mute=False)
                     self.switch_candidates.pop(guild.id, None)
-                    if cfg.get("moderation") and OPENAI_API_KEY and not current.is_listening():
-                        current.listen(SpeakerSink(self, guild.id, self.bot.loop))
+                    await self._ensure_listener(guild)
                     continue
                 except discord.HTTPException:
                     log.exception("Could not move voice bot to busier channel in guild %s", guild.id)
                     continue
             try:
-                vc = await best.connect(cls=voice_recv.VoiceRecvClient)
-                if cfg.get("moderation") and OPENAI_API_KEY:
-                    vc.listen(SpeakerSink(self, guild.id, self.bot.loop))
+                vc = await best.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False, self_mute=False)
+                await self._ensure_listener(guild)
                     notice_channel = guild.system_channel
                     if notice_channel:
                         try:
@@ -381,11 +385,48 @@ class VoiceMusicCog(commands.Cog):
             if vc.channel.id != channel.id:
                 await vc.move_to(channel)
         else:
-            vc = await channel.connect(cls=voice_recv.VoiceRecvClient)
-        cfg = _settings(self.bot, guild.id)
-        if listen and cfg.get("moderation") and OPENAI_API_KEY and not vc.is_listening():
-            vc.listen(SpeakerSink(self, guild.id, self.bot.loop))
+            vc = await channel.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False, self_mute=False)
+        await guild.change_voice_state(channel=channel, self_deaf=False, self_mute=False)
+        await self._ensure_listener(guild)
         return vc
+
+    def _voice_receive_after(self, guild_id: int):
+        def after(error):
+            if error is None:
+                return
+            log.error("Voice receive stopped in guild %s; retrying: %s", guild_id, error)
+            loop = self.bot.loop
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(lambda: asyncio.create_task(self._restart_listener(guild_id)))
+        return after
+
+    async def _restart_listener(self, guild_id: int):
+        await asyncio.sleep(2)
+        guild = self.bot.get_guild(guild_id)
+        if guild and guild.voice_client and guild.voice_client.is_connected():
+            await self._ensure_listener(guild)
+
+    async def _ensure_listener(self, guild: discord.Guild):
+        cfg = _settings(self.bot, guild.id)
+        vc = guild.voice_client
+        if not (voice_recv and OPENAI_API_KEY and cfg.get("moderation") and vc and vc.is_connected()):
+            return
+        if vc.is_listening():
+            return
+        session = getattr(getattr(vc, "_connection", None), "dave_session", None)
+        if session is not None:
+            for _ in range(50):
+                if getattr(session, "ready", False):
+                    break
+                await asyncio.sleep(0.1)
+            if not getattr(session, "ready", False):
+                log.warning("DAVE session not ready in guild %s; listener will retry", guild.id)
+                return
+        try:
+            vc.listen(SpeakerSink(self, guild.id, self.bot.loop), after=self._voice_receive_after(guild.id))
+            log.info("Voice moderation listener started in guild %s / channel %s", guild.id, vc.channel.id if vc.channel else "unknown")
+        except Exception:
+            log.exception("Could not start voice listener in guild %s", guild.id)
 
     async def _resolve_track(self, query: str, requester_id: int) -> list[Track]:
         if yt_dlp is None:
@@ -493,12 +534,31 @@ class VoiceMusicCog(commands.Cog):
 
     async def _ensure_music_voice(self, interaction: discord.Interaction):
         member = interaction.user
-        if not isinstance(member, discord.Member) or not member.voice or not member.voice.channel:
-            raise RuntimeError("Join a voice channel first.")
+        if not isinstance(member, discord.Member):
+            raise RuntimeError("This command can only be used in a server.")
         cfg = _settings(self.bot, interaction.guild_id)
         if not cfg.get("music", True):
             raise RuntimeError("Music is disabled in this server.")
-        return await self._join(member.voice.channel, listen=bool(cfg.get("moderation")))
+        if await self.bot.is_owner(member):
+            vc = interaction.guild.voice_client
+            if vc and vc.is_connected():
+                return vc
+            candidates = [
+                channel for channel in interaction.guild.voice_channels
+                if channel.id not in cfg.get("excluded_channels", [])
+                and channel.category_id not in cfg.get("excluded_categories", [])
+                and channel.id != getattr(interaction.guild.afk_channel, "id", None)
+                and any(not m.bot for m in channel.members)
+                and channel.permissions_for(interaction.guild.me).connect
+                and channel.permissions_for(interaction.guild.me).view_channel
+            ]
+            if not candidates:
+                raise RuntimeError("No eligible voice channel currently has human members.")
+            best = max(candidates, key=lambda channel: len([m for m in channel.members if not m.bot]))
+            return await self._join(best, listen=True)
+        if not member.voice or not member.voice.channel:
+            raise RuntimeError("Join a voice channel first.")
+        return await self._join(member.voice.channel, listen=True)
 
     def _can_control(self, interaction: discord.Interaction) -> bool:
         member = interaction.user
@@ -643,6 +703,7 @@ class VoiceMusicCog(commands.Cog):
         await interaction.response.send_message(f"{role.mention} is no longer exempt.", ephemeral=True)
 
     @app_commands.command(name="play", description="Play a YouTube track/playlist or Spotify playlist metadata")
+    @app_commands.checks.is_owner()
     @app_commands.describe(query="YouTube URL, Spotify URL, or search terms")
     async def play(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer()
@@ -766,6 +827,7 @@ class VoiceMusicCog(commands.Cog):
         await interaction.response.send_message(f"Removed **{removed.title}**.")
 
     @music_group.command(name="playnext", description="Put a YouTube URL or search result next in the queue")
+    @app_commands.checks.is_owner()
     async def playnext(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer()
         if not self._can_control(interaction):
