@@ -66,6 +66,7 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID")
 SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET")
 AUDIO_SECONDS = 5
+AUDIO_OVERLAP_SECONDS = 1
 PCM_RATE = 48000
 PCM_CHANNELS = 2
 PCM_WIDTH = 2
@@ -269,7 +270,8 @@ class VoiceMusicCog(commands.Cog):
             del buffer[:-threshold]
         if len(buffer) >= threshold and time.monotonic() - self.audio_last_sent[key] >= AUDIO_SECONDS:
             chunk = bytes(buffer[:threshold])
-            del buffer[:threshold]
+            overlap = PCM_RATE * PCM_CHANNELS * PCM_WIDTH * AUDIO_OVERLAP_SECONDS
+            del buffer[:max(0, threshold - overlap)]
             self.audio_last_sent[key] = time.monotonic()
             asyncio.create_task(self.process_audio(guild_id, user_id, chunk))
 
