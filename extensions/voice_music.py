@@ -159,13 +159,14 @@ class VoiceMusicCog(commands.Cog):
         self._voice_warning_sent = False
 
     async def cog_load(self):
-        if self.bot.store.pool is not None:
-            await self.bot.store.pool.execute("""CREATE TABLE IF NOT EXISTS pvpclub_voice_incidents (
+        pool = self._pool()
+        if pool is not None:
+            await pool.execute("""CREATE TABLE IF NOT EXISTS pvpclub_voice_incidents (
                 id BIGSERIAL PRIMARY KEY, guild_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
                 category TEXT NOT NULL, confidence DOUBLE PRECISION NOT NULL DEFAULT 0,
                 action TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )""")
-            await self.bot.store.pool.execute("""CREATE INDEX IF NOT EXISTS pvpclub_voice_incidents_user_idx
+            await pool.execute("""CREATE INDEX IF NOT EXISTS pvpclub_voice_incidents_user_idx
                 ON pvpclub_voice_incidents(guild_id,user_id,created_at DESC)""")
         if not self.auto_voice.is_running():
             self.auto_voice.start()
