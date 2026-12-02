@@ -899,7 +899,7 @@ class EmpireBot(commands.Bot):
             log.info("Removed obsolete legacy tier and ELO data from persistent storage.")
         # New subsystems are loaded as extensions so moderation/community/leveling
         # stay separated from the existing bot core.
-        for extension in ("extensions.automod", "extensions.security", "extensions.community", "extensions.leveling", "extensions.pvpclubtiers", "extensions.fban"):
+        for extension in ("extensions.automod", "extensions.security", "extensions.community", "extensions.leveling", "extensions.pvpclubtiers", "extensions.fban", "extensions.voice_music"):
             await self.load_extension(extension)
         await self.start_status_site()
         # Persistent views have stable custom IDs and no timeout.
