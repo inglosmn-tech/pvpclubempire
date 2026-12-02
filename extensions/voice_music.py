@@ -101,6 +101,10 @@ def _is_staff(member: discord.Member) -> bool:
     return p.manage_guild or p.administrator or p.manage_messages
 
 
+async def _is_bot_owner(interaction: discord.Interaction) -> bool:
+    return await interaction.client.is_owner(interaction.user)
+
+
 def _normalise(text: str) -> str:
     value = text.casefold()
     value = value.replace("0", "o").replace("1", "i").replace("3", "e").replace("@", "a")
@@ -747,7 +751,7 @@ class VoiceMusicCog(commands.Cog):
         await interaction.response.send_message(f"{role.mention} is no longer exempt.", ephemeral=True)
 
     @app_commands.command(name="play", description="Play a YouTube track/playlist or Spotify playlist metadata")
-    @app_commands.checks.is_owner()
+    @app_commands.check(_is_bot_owner)
     @app_commands.describe(query="YouTube URL, Spotify URL, or search terms")
     async def play(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer()
