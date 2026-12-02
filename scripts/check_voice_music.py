@@ -1,6 +1,8 @@
 """Deterministic voice moderation and extension-registration checks."""
 import asyncio
 import sys
+import time
+from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,7 +10,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import discord
 from discord.ext import commands
-from extensions.voice_music import _is_slur, SEVERITY_SECONDS, VoiceMusicCog
+from extensions.voice_music import (
+    _is_slur, SEVERITY_SECONDS, VoiceMusicCog,
+    PCM_RATE, PCM_CHANNELS, PCM_WIDTH, AUDIO_MIN_FLUSH_SECONDS,
+)
+
+
+
+
+async def check_short_utterance_flush():
+    # A short utterance below the full-window threshold must still be sent
+    # after the speaker stops transmitting audio packets.
+    cog = object.__new__(VoiceMusicCog)
+    key = (123, 456)
+    minimum = int(PCM_RATE * PCM_CHANNELS * PCM_WIDTH * AUDIO_MIN_FLUSH_SECONDS)
+    cog.audio_last_packet = {key: time.monotonic() - 2}
+    cog.audio_buffers = defaultdict(bytearray, {key: bytearray(b"\\0" * minimum)})
+    cog.audio_flush_tasks = {}
+    received = []
+
+    async def capture(guild_id, user_id, pcm):
+        received.append((guild_id, user_id, len(pcm)))
+
+    cog.process_audio = capture
+    await cog._flush_after_silence(key)
+    await asyncio.sleep(0)
+    assert received == [(123, 456, minimum)], f"Short utterance was not flushed: {received!r}"
 
 
 async def check_registration():
@@ -50,8 +77,12 @@ def main():
     assert asyncio.run(classifier._classify("you said nigga"))[0] == "slur"
     assert asyncio.run(classifier._classify("I will hurt you"))[0] is None
     assert asyncio.run(classifier._classify("there is nudity on screen"))[0] is None
+    source = (Path(__file__).resolve().parents[1] / "extensions" / "voice_music.py").read_text(encoding="utf-8")
+    assert "AUDIO_SILENCE_FLUSH_SECONDS" in source, "Short utterance flush must remain enabled"
+    assert "async def voice_diagnostics" in source, "Owner voice diagnostics command is missing"
+    asyncio.run(check_short_utterance_flush())
     asyncio.run(check_registration())
-    print("Voice moderation and slash-command checks passed.")
+    print("Voice moderation, short-utterance flush and slash-command checks passed.")
 
 
 if __name__ == "__main__":
