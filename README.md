@@ -31,7 +31,9 @@ Keep the `extensions/` folder alongside `main.py`; the bot loads those cogs at s
 |---|---|
 | `DATABASE_STORAGE_LIMIT_MB` | Set this to the real database quota shown in your Neon plan, in MiB. Enables 80% and 95% usage warnings and percentage display in `?storage`. Do not guess this value. |
 | `PVPCLUBTIERS_WEBSITE_URL` | Public tier website URL for the Discord panels; defaults to Render's `RENDER_EXTERNAL_URL`. |
-| `OPENAI_API_KEY` | Enables optional asynchronous OpenAI Moderation checks in AutoMod, including configured NSFW text and image filtering. Without it, fast local checks still run. |
+| `OPENAI_API_KEY` | Enables optional asynchronous OpenAI Moderation checks in AutoMod and the disclosed voice speech-to-text/moderation feature. Voice moderation remains disabled until explicitly enabled. |
+| `SPOTIFY_CLIENT_ID` | Optional Spotify Web API client ID for reading playlist/track metadata. Spotify audio is never extracted or streamed. |
+| `SPOTIFY_CLIENT_SECRET` | Optional Spotify Web API client secret; keep it private in Render Environment. |
 | `ALLOW_EPHEMERAL_STORAGE=1` | Allows JSON-only storage for temporary local development. Do not use this for a production Render deployment. |
 | `DATA_FILE` | Local JSON snapshot path; defaults to `bot_data.json`. |
 
@@ -97,6 +99,22 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `?catinvasion` — enable random cat events in the current channel; first exact `MEOW` within 60 seconds wins 25 XP. Events run every 3–6 hours between 10:00 and 22:00 (Amsterdam time).
 - `?catinvasionstop` — disable Cat Invasion.
 
+## Voice moderation and music
+
+The optional voice/music extension adds /voice, /voice-mod, /play and /music commands.
+
+- /voice setup enables automatic joining of the busiest eligible voice channel and explains the monitoring setup.
+- /voice config toggles disclosed voice moderation and automatic joining.
+- /voice join, /voice leave, /voice status, /voice dashboard, /voice blacklist-channel, /voice whitelist-channel, /voice log-channel, /voice alert-channel.
+- /voice-mod history, /voice-mod review, /voice-mod stats, /voice-mod config, /voice-mod exempt-add, /voice-mod exempt-remove.
+- /play accepts YouTube URLs, YouTube playlists and search terms. /music pause, resume, skip, stop, queue, clear, remove, shuffle, loop, nowplaying, volume, playnext, join, leave.
+- Spotify URLs are used for metadata lookup only; matching playable tracks are searched on YouTube. Spotify audio is never downloaded or stream-ripped.
+
+**Required setup:** enable the bot's Connect, Speak, View Channel, Moderate Members, Send Messages and Embed Links permissions. Set OPENAI_API_KEY in Render to enable transcription and moderation; optionally set SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET for Spotify metadata lookup. Render's native runtime includes FFmpeg. The voice-receive dependency is experimental upstream, so test in a private voice channel before enabling automatic enforcement.
+
+**Privacy:** voice monitoring is off until an administrator enables it. When enabled, the bot receives per-speaker audio in short in-memory chunks, sends those chunks to OpenAI for transcription, and discards the raw audio. It does not save voice recordings or full transcripts. Configure a public notice before members use monitored voice channels. AI transcription can mishear speech; automatic actions should be reviewed and tuned by staff. The initial implementation focuses on clear racial slur matches and high-confidence text moderation; it does not reliably classify screaming, soundboard spam, or audio-only noise.
+
+**Music limitations:** queues are in memory and do not resume after a process restart. Seeking and lyrics are not implemented. Spotify playlist access depends on Spotify API permissions and the playlist being available to the configured app.
 ## Security and AutoMod setup
 
 - `?botapprovalsetup #bot-approval` — server-owner-only setup. Newly joining bots are restricted to the review channel until the actual server owner approves or rejects them. Existing bots are grandfathered when setup is first run.
