@@ -570,15 +570,15 @@ class CommunityCog(commands.Cog):
                 f"• {discord.utils.escape_markdown(item.filename)} ({item.url})"
                 for item in message.attachments[:5]
             ]
-            attachment_text = "\\n".join(attachment_lines) if attachment_lines else "None"
+            attachment_text = "\n".join(attachment_lines) if attachment_lines else "None"
             await self._log(
                 message.guild,
                 "Message deleted",
-                f"**Author:** {message.author} (`{message.author.id}`)\\n"
-                f"**Channel:** {message.channel.mention}\\n"
-                f"**Message ID:** `{message.id}`\\n"
-                f"**Deleted content:**\\n{visible_content}\\n\\n"
-                f"**Attachments:**\\n{attachment_text}",
+                f"**Author:** {message.author} (`{message.author.id}`)\n"
+                f"**Channel:** {message.channel.mention}\n"
+                f"**Message ID:** `{message.id}`\n"
+                f"**Deleted content:**\n{visible_content}\n\n"
+                f"**Attachments:**\n{attachment_text}",
             )
 
     @commands.Cog.listener()
@@ -595,11 +595,11 @@ class CommunityCog(commands.Cog):
             await self._log(
                 before.guild,
                 "Message edited",
-                f"**Author:** {before.author} (`{before.author.id}`)\\n"
-                f"**Channel:** {before.channel.mention}\\n"
-                f"**Message ID:** `{after.id}`\\n"
-                f"**Before:**\\n{old_content}\\n\\n"
-                f"**After:**\\n{new_content}\\n"
+                f"**Author:** {before.author} (`{before.author.id}`)\n"
+                f"**Channel:** {before.channel.mention}\n"
+                f"**Message ID:** `{after.id}`\n"
+                f"**Before:**\n{old_content}\n\n"
+                f"**After:**\n{new_content}\n"
                 f"**Attachments:** {len(before.attachments)} → {len(after.attachments)}",
             )
 
