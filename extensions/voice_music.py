@@ -875,7 +875,7 @@ class VoiceMusicCog(commands.Cog):
         await interaction.response.send_message(f"Removed **{removed.title}**.")
 
     @music_group.command(name="playnext", description="Put a YouTube URL or search result next in the queue")
-    @app_commands.checks.is_owner()
+    @app_commands.check(_is_bot_owner)
     async def playnext(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer()
         if not self._can_control(interaction):
