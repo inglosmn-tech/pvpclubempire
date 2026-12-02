@@ -1,10 +1,23 @@
-"""Small deterministic tests for voice moderation text normalization."""
+"""Deterministic voice moderation and extension-registration checks."""
+import asyncio
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import discord
+from discord.ext import commands
 from extensions.voice_music import _is_slur
+
+
+async def check_registration():
+    bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+    try:
+        await bot.load_extension("extensions.voice_music")
+        for name in ("voice", "voice-mod", "music", "play"):
+            assert bot.tree.get_command(name) is not None, f"Missing slash command: /{name}"
+    finally:
+        await bot.close()
 
 
 def main():
@@ -20,7 +33,8 @@ def main():
         assert _is_slur(sample), f"Expected detection: {sample!r}"
     for sample in negatives:
         assert not _is_slur(sample), f"Unexpected false positive: {sample!r}"
-    print("Voice moderation text checks passed.")
+    asyncio.run(check_registration())
+    print("Voice moderation and slash-command checks passed.")
 
 
 if __name__ == "__main__":
