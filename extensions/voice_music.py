@@ -320,7 +320,7 @@ class VoiceMusicCog(commands.Cog):
                 everyone_perms = channel.permissions_for(guild.default_role)
                 if not everyone_perms.view_channel or not everyone_perms.connect:
                     continue
-                if guild.afk_channel_id and channel.id == guild.afk_channel_id:
+                if guild.afk_channel and channel.id == guild.afk_channel.id:
                     continue
                 humans = [m for m in channel.members if not m.bot]
                 if humans:
