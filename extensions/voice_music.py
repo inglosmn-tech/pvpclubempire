@@ -15,6 +15,7 @@ import re
 import shutil
 import time
 import wave
+from datetime import timedelta
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Any
@@ -82,10 +83,17 @@ def _normalise(text: str) -> str:
 
 
 def _is_slur(text: str) -> bool:
-    compact = _normalise(text)
+    # Match complete normalized words and split letter-by-letter forms.
+    tokens = [re.sub(r"[^a-z0-9]", "", part.casefold()) for part in text.split()]
+    tokens = [token for token in tokens if token]
     variants = {"nigger", "niggers", "nigga", "niggas"}
-    if any(v in compact for v in variants):
-        return True
+    for index, token in enumerate(tokens):
+        if _normalise(token) in variants:
+            return True
+        if len(token) == 1 and index + 5 < len(tokens):
+            joined = "".join(tokens[index:index + 6])
+            if _normalise(joined) in variants:
+                return True
     return any(pattern.search(text) for pattern in SLUR_PATTERNS)
 
 
@@ -296,7 +304,7 @@ class VoiceMusicCog(commands.Cog):
                 if member.top_role >= guild.me.top_role:
                     await self._incident(guild_id, user_id, category, confidence, "hierarchy-blocked")
                     return
-                await member.timeout(discord.utils.utcnow() + discord.timedelta(seconds=duration), reason=f"Voice moderation: {category}")
+                await member.timeout(discord.utils.utcnow() + timedelta(seconds=duration), reason=f"Voice moderation: {category}")
                 action = f"Timed out for {duration // 60} minutes"
                 self.stats[guild_id]["timeouts"] += 1
                 self.stats[guild_id]["violations"] += 1
@@ -468,16 +476,16 @@ class VoiceMusicCog(commands.Cog):
             self.spotify_token = (token_data["access_token"], now + int(token_data.get("expires_in", 3600)))
         token = self.spotify_token[0]
         endpoint = "playlists" if kind == "playlist" else "albums" if kind == "album" else "tracks"
-        api_url = f"https://api.spotify.com/v1/{endpoint}/{item_id}"
+        api_url = f"https://api.spotify.com/v1/{endpoint}/{item_id}" + ("/items" if kind == "playlist" else "")
         async with aiohttp.ClientSession() as session:
             async with session.get(api_url, headers={"Authorization": f"Bearer {token}"}) as resp:
                 if resp.status != 200:
                     raise RuntimeError(f"Spotify metadata lookup failed (HTTP {resp.status}).")
                 data = await resp.json()
-        items = data.get("tracks", {}).get("items", []) if kind in {"playlist", "album"} else [{"track": data}]
+        items = data.get("items", []) if kind == "playlist" else data.get("tracks", {}).get("items", []) if kind == "album" else [{"track": data}]
         results = []
         for item in items[:MAX_PLAYLIST]:
-            track = item.get("track") if kind == "playlist" else item
+            track = (item.get("item") or item.get("track")) if kind == "playlist" else item
             if not track:
                 continue
             artists = ", ".join(a.get("name", "") for a in track.get("artists", []))
@@ -638,7 +646,7 @@ class VoiceMusicCog(commands.Cog):
         await _save(self.bot)
         await interaction.response.send_message(f"{role.mention} is no longer exempt.", ephemeral=True)
 
-    @music_group.command(name="play", description="Play a YouTube track/playlist or Spotify playlist metadata")
+    @app_commands.command(name="play", description="Play a YouTube track/playlist or Spotify playlist metadata")
     @app_commands.describe(query="YouTube URL, Spotify URL, or search terms")
     async def play(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer()
@@ -748,6 +756,46 @@ class VoiceMusicCog(commands.Cog):
         self.music[interaction.guild_id].loop_mode = mode.value
         await interaction.response.send_message(f"🔁 Loop mode: **{mode.name}**.")
 
+    @music_group.command(name="remove", description="Remove a track from the upcoming queue")
+    async def remove(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, MAX_QUEUE]):
+        if not self._can_control(interaction):
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        state = self.music[interaction.guild_id]
+        if position > len(state.queue):
+            await interaction.response.send_message("That queue position does not exist.", ephemeral=True); return
+        items = list(state.queue)
+        removed = items.pop(position - 1)
+        state.queue = deque(items)
+        await interaction.response.send_message(f"Removed **{removed.title}**.")
+
+    @music_group.command(name="playnext", description="Put a YouTube URL or search result next in the queue")
+    async def playnext(self, interaction: discord.Interaction, query: str):
+        await interaction.response.defer()
+        if not self._can_control(interaction):
+            await interaction.followup.send("Join my voice channel to control music.", ephemeral=True); return
+        try:
+            tracks = await self._resolve_track(query, interaction.user.id)
+            if not tracks:
+                await interaction.followup.send("No playable track found."); return
+            self.music[interaction.guild_id].queue.appendleft(tracks[0])
+            await interaction.followup.send(f"Queued **{tracks[0].title}** next.")
+        except Exception as exc:
+            await interaction.followup.send(f"Could not queue that track: {exc}")
+
+    @music_group.command(name="seek", description="Seek within the currently playing track")
+    async def seek(self, interaction: discord.Interaction, seconds: app_commands.Range[int, 0, 86400]):
+        await interaction.response.send_message("Seeking is not available with the current live-stream FFmpeg source. Use skip to move to another track.", ephemeral=True)
+
+    @music_group.command(name="join", description="Join your current voice channel for music")
+    async def music_join(self, interaction: discord.Interaction):
+        if not isinstance(interaction.user, discord.Member) or not interaction.user.voice or not interaction.user.voice.channel:
+            await interaction.response.send_message("Join a voice channel first.", ephemeral=True); return
+        try:
+            await self._join(interaction.user.voice.channel, listen=True)
+            await interaction.response.send_message(f"Joined **{interaction.user.voice.channel.name}**.")
+        except Exception as exc:
+            await interaction.response.send_message(f"Could not join: {exc}", ephemeral=True)
+
     @music_group.command(name="clear", description="Clear upcoming tracks")
     async def clear(self, interaction: discord.Interaction):
         if not self._can_control(interaction):
@@ -770,6 +818,3 @@ class VoiceMusicCog(commands.Cog):
 async def setup(bot: commands.Bot):
     cog = VoiceMusicCog(bot)
     await bot.add_cog(cog)
-    bot.tree.add_command(cog.voice_group)
-    bot.tree.add_command(cog.mod_group)
-    bot.tree.add_command(cog.music_group)
