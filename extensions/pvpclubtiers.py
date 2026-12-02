@@ -9,7 +9,7 @@ import random
 import re
 import time
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import discord
@@ -3414,6 +3414,19 @@ class GamemodeTestQueueView(discord.ui.View):
         leave.callback = leave_callback
         self.add_item(join)
         self.add_item(leave)
+        notify = discord.ui.Button(
+            label="Queue alerts",
+            style=discord.ButtonStyle.primary,
+            emoji="🔔",
+            custom_id=f"inglotiers:test-queue:notify:{key}",
+            row=1,
+        )
+
+        async def notify_callback(interaction: discord.Interaction):
+            await self.cog.toggle_queue_notification(interaction, self.gamemode)
+
+        notify.callback = notify_callback
+        self.add_item(notify)
 
 
 class TestQueuePanelView(discord.ui.View):
@@ -3824,6 +3837,7 @@ class PvPClubTiersCog(commands.Cog):
                 self.matchmaking_queue = self.db["matchmaking_queue"]
                 self.test_queue_entries = self.db["test_queue_entries"]
                 self.test_queue_signups = self.db["test_queue_signups"]
+                self.test_queue_notifications = self.db["test_queue_notifications"]
                 self.trivia_scores = self.db["trivia_scores"]
                 self.trivia_answers = self.db["trivia_answers"]
                 self.tester_applications = self.db["tester_applications"]
@@ -3838,6 +3852,7 @@ class PvPClubTiersCog(commands.Cog):
                 await asyncio.to_thread(self.test_queue_entries.create_index, [("guild_id", ASCENDING), ("discord_id", ASCENDING), ("status", ASCENDING)])
                 await asyncio.to_thread(self.test_queue_signups.create_index, [("guild_id", ASCENDING), ("discord_id", ASCENDING)], unique=True)
                 await asyncio.to_thread(self.test_queue_signups.create_index, [("guild_id", ASCENDING), ("active", ASCENDING), ("created_at", ASCENDING)])
+                await asyncio.to_thread(self.test_queue_notifications.create_index, [("guild_id", ASCENDING), ("gamemode", ASCENDING), ("user_id", ASCENDING)], unique=True)
                 await asyncio.to_thread(self.trivia_scores.create_index, [("guild_id", ASCENDING), ("user_id", ASCENDING)], unique=True)
                 await asyncio.to_thread(self.trivia_answers.create_index, [("guild_id", ASCENDING), ("question_id", ASCENDING), ("user_id", ASCENDING)], unique=True)
                 await asyncio.to_thread(self.tester_applications.create_index, [("guild_id", ASCENDING), ("review_message_id", ASCENDING)], unique=True)
@@ -4302,7 +4317,8 @@ class PvPClubTiersCog(commands.Cog):
             title=f"{MODE_EMOJIS.get(gamemode, '🎮')} {gamemode} Queue",
             description=(
                 f"{status_line}\n\n"
-                f"**{count}/{QUEUE_CAPACITY} in queue · first to {MODE_BEST_OF.get(gamemode, 4)}**"
+                f"**{count}/{QUEUE_CAPACITY} in queue · first to {MODE_BEST_OF.get(gamemode, 4)}**\n"
+                "Use **Queue alerts** below to get pinged when this queue opens."
             ),
             colour=colour,
         )
@@ -4929,6 +4945,59 @@ class PvPClubTiersCog(commands.Cog):
             log.exception("?v3 failed in guild %s", ctx.guild.id)
             await ctx.send("The V3 panel refresh failed. Check the Render logs for the exact error.")
 
+    @commands.command(name="v4")
+    @commands.guild_only()
+    @commands.check(owner_or_manager_context)
+    async def v4(self, ctx: commands.Context):
+        """Apply the server's bracketed emoji channel style without changing permissions."""
+        category_emojis = {
+            "general": "💬", "pvpclubtiers": "⚔️", "pvpclubtiers logs": "📜",
+            "staff": "🛡️", "test sessions": "🧪", "vc channels": "🎙️",
+            "staff apps ticket": "📨", "empires tickets": "📩",
+        }
+        channel_emojis = {
+            "welcome": "🎉", "rules": "📝", "announcements": "🔔", "events": "🪩",
+            "open-a-ticket": "🎫", "level-ups": "📈", "general": "💬",
+            "bot-commands": "👾", "trivia": "❓", "request-test": "📥",
+            "queues": "🎮", "results": "✅", "tester-applications": "🗓️",
+            "tier-leaderboard": "🏆", "matchmaking": "⚔️", "staff-chat": "🗣️",
+            "modlogs": "‼️", "staff-guide": "📘", "application-review": "🔒",
+            "logs": "🪵", "ticket-logs": "📜", "tier-activity": "📊",
+        }
+        changed = 0
+        failed = 0
+        for category in ctx.guild.categories:
+            plain = plain_discord_name(category.name).casefold()
+            emoji = category_emojis.get(plain)
+            if emoji and not (category.name.startswith("『") or "|" in category.name):
+                try:
+                    await category.edit(name=f"{emoji} | {plain.upper()}"[:100],
+                                        reason="Apply PvPClub Empire channel styling")
+                    changed += 1
+                except discord.HTTPException:
+                    failed += 1
+        for channel in ctx.guild.channels:
+            if isinstance(channel, discord.CategoryChannel):
+                continue
+            plain = plain_discord_name(channel.name).casefold()
+            emoji = channel_emojis.get(plain)
+            if not emoji and channel.category:
+                category_plain = plain_discord_name(channel.category.name).casefold()
+                emoji = category_emojis.get(category_plain, "💬")
+            emoji = emoji or ("🔊" if isinstance(channel, discord.VoiceChannel) else "💬")
+            if channel.name.startswith("『") and "』" in channel.name:
+                continue
+            try:
+                await channel.edit(name=f"『{emoji}』 {plain_discord_name(channel.name)}"[:100],
+                                   reason="Apply PvPClub Empire channel styling")
+                changed += 1
+            except discord.HTTPException:
+                failed += 1
+        await ctx.reply(
+            f"✨ **Channel styling complete!** Updated **{changed}** channel/category names. "
+            f"Failed: **{failed}**. Permissions and channel contents were not changed."
+        )
+
     @commands.command(name="tiersetup")
     @commands.guild_only()
     @commands.check(owner_or_manager_context)
@@ -4956,7 +5025,16 @@ class PvPClubTiersCog(commands.Cog):
             )
             results = await self.find_channel(guild, "results", public_category)
             activity = await self.find_channel(guild, "tier-activity", public_category)
-            tier_info = await self.find_channel(guild, "tier-info", public_category, True)
+            old_tier_info_id = config.get("tier_info_channel_id")
+            old_tier_info = guild.get_channel(int(old_tier_info_id)) if old_tier_info_id else None
+            if old_tier_info is None:
+                old_tier_info = next(
+                    (item for item in guild.text_channels
+                     if item.category_id == public_category.id and plain_discord_name(item.name) == "tier-info"),
+                    None,
+                )
+            if isinstance(old_tier_info, discord.TextChannel):
+                await old_tier_info.delete(reason="Retire the PvPClubTiers tier-info channel")
             leaderboard = await self.find_channel(guild, "tier-leaderboard", public_category, True)
             logs_category = await self.find_category(guild, "PVPCLUBTIERS LOGS")
             log_overwrites = {
@@ -5001,7 +5079,6 @@ class PvPClubTiersCog(commands.Cog):
                     "test_queue_channel_id": queue_channel.id,
                     "results_channel_id": results.id,
                     "activity_channel_id": activity.id,
-                    "tier_info_channel_id": tier_info.id,
                     "leaderboard_channel_id": leaderboard.id,
                     "logs_channel_id": logs.id,
                     "matchmaking_channel_id": matchmaking.id,
@@ -5012,7 +5089,6 @@ class PvPClubTiersCog(commands.Cog):
             )
             await self.ensure_test_queue_panel(guild)
             request_channel = await self.ensure_test_request_panel(guild)
-            await self.ensure_tier_info_panel(guild)
             await self.ensure_leaderboard_panel(guild)
             await self.ensure_matchmaking_panel(guild)
             setup_config = await self.setting(guild.id)
@@ -5030,7 +5106,6 @@ class PvPClubTiersCog(commands.Cog):
                 f"• Test queues: {queue_channel.mention}\n"
                 f"• Request panel: {request_channel.mention if request_channel else 'not created'}\n"
                 f"• Private test sessions: **{session_category.name}**\n"
-                f"• Tier info: {tier_info.mention}\n"
                 f"• Leaderboard: {leaderboard.mention}\n"
                 f"• Results: {results.mention}\n"
                 f"• Activity: {activity.mention}\n"
@@ -5766,6 +5841,7 @@ class PvPClubTiersCog(commands.Cog):
 
         # Save the IGN once on the player's profile. Future queue entries reuse it.
         await self.get_or_create_player(guild.id, member, username)
+        joined_at = datetime.now(timezone.utc)
         await self.db_call(
             self.test_queue_entries.insert_one,
             {
@@ -5775,9 +5851,16 @@ class PvPClubTiersCog(commands.Cog):
                 "discord_id": member.id,
                 "username": username,
                 "status": "waiting",
-                "created_at": datetime.now(timezone.utc),
+                "created_at": joined_at,
             },
         )
+        await self.db_call(
+            self.settings.update_one,
+            {"guild_id": guild.id},
+            {"$set": {f"test_queue_modes.{mode_key(gamemode)}.last_activity_at": joined_at}},
+            upsert=True,
+        )
+        await self.notify_gamemode_testers(guild, gamemode, member)
         mode_config = (await self.setting(guild.id)).get("test_queue_modes", {}).get(mode_key(gamemode), {})
         if mode_config.get("open"):
             return True, f"✅ Joined the **{gamemode}** queue as **{username}**."
@@ -5950,6 +6033,73 @@ class PvPClubTiersCog(commands.Cog):
         await self.refresh_test_queue_panel(interaction.guild)
         await interaction.followup.send("\n".join(results), ephemeral=True)
 
+    async def toggle_queue_notification(self, interaction: discord.Interaction, gamemode: str):
+        if not await self.require_db(interaction):
+            return
+        if interaction.guild is None or gamemode not in GAMEMODES:
+            await interaction.response.send_message("Use this button inside the server.", ephemeral=True)
+            return
+        query = {"guild_id": interaction.guild.id, "gamemode": gamemode, "user_id": interaction.user.id}
+        existing = await self.db_call(self.test_queue_notifications.find_one, query)
+        if existing:
+            await self.db_call(self.test_queue_notifications.delete_one, query)
+            message = f"🔕 Queue alerts disabled for **{gamemode}**."
+        else:
+            await self.db_call(
+                self.test_queue_notifications.update_one,
+                query,
+                {"$setOnInsert": {**query, "created_at": datetime.now(timezone.utc)}},
+                upsert=True,
+            )
+            message = f"🔔 You'll be notified whenever the **{gamemode}** queue opens."
+        await interaction.response.send_message(message, ephemeral=True)
+
+    async def notify_queue_subscribers(self, guild: discord.Guild, gamemode: str):
+        subscribers = await self.db_call(
+            lambda: list(self.test_queue_notifications.find({
+                "guild_id": guild.id, "gamemode": gamemode,
+            }).limit(500))
+        )
+        channel_id = (await self.setting(guild.id)).get("test_queue_channel_id")
+        channel = guild.get_channel(int(channel_id)) if channel_id else None
+        if not isinstance(channel, discord.TextChannel) or not subscribers:
+            return
+        ids = [int(item["user_id"]) for item in subscribers if item.get("user_id")]
+        # Keep each notification below Discord's message length and mention limits.
+        for offset in range(0, len(ids), 40):
+            batch = ids[offset:offset + 40]
+            mentions = [f"<@{uid}>" for uid in batch]
+            try:
+                await channel.send(
+                    f"🔔 **{gamemode} queue is OPEN!** {' '.join(mentions)}\n"
+                    "Tap **Join queue** on the queue card if you want to get tested.",
+                    allowed_mentions=discord.AllowedMentions(users=[
+                        discord.Object(id=uid) for uid in batch
+                    ]),
+                )
+            except discord.HTTPException:
+                log.exception("Could not notify %s queue subscribers in guild %s", gamemode, guild.id)
+
+    async def notify_gamemode_testers(self, guild: discord.Guild, gamemode: str, player: discord.Member):
+        config = await self.setting(guild.id)
+        role_id = (config.get("tester_roles") or {}).get(gamemode)
+        try:
+            role = guild.get_role(int(role_id)) if role_id else None
+        except (TypeError, ValueError):
+            role = None
+        channel_id = config.get("test_queue_channel_id")
+        channel = guild.get_channel(int(channel_id)) if channel_id else None
+        if not role or not isinstance(channel, discord.TextChannel):
+            return
+        try:
+            await channel.send(
+                f"🧪 {role.mention} — {player.mention} just joined the **{gamemode}** queue. "
+                "A player is waiting for a tier test.",
+                allowed_mentions=discord.AllowedMentions(roles=[role], users=[player]),
+            )
+        except discord.HTTPException:
+            log.exception("Could not notify %s testers about queue entry in guild %s", gamemode, guild.id)
+
     async def handle_queue_join_button(self, interaction: discord.Interaction, gamemode: str):
         if not await self.require_db(interaction):
             return
@@ -6074,7 +6224,10 @@ class PvPClubTiersCog(commands.Cog):
                 await self.db_call(
                     self.settings.update_one,
                     {"guild_id": interaction.guild.id},
-                    {"$set": {f"test_queue_modes.{key}.open": now_open}},
+                    {"$set": {
+                        f"test_queue_modes.{key}.open": now_open,
+                        f"test_queue_modes.{key}.last_activity_at": datetime.now(timezone.utc),
+                    }},
                     upsert=True,
                 )
 
@@ -6083,6 +6236,7 @@ class PvPClubTiersCog(commands.Cog):
 
         if now_open:
             await self.add_global_signups_to_queue(interaction.guild, gamemode)
+            await self.notify_queue_subscribers(interaction.guild, gamemode)
         await self.refresh_test_queue_mode_panel(interaction.guild, gamemode)
         if now_open:
             waiting = await self.db_call(
@@ -6151,6 +6305,12 @@ class PvPClubTiersCog(commands.Cog):
             await interaction.followup.send("I cannot find my server member record.", ephemeral=True)
             return
 
+        await self.db_call(
+            self.settings.update_one,
+            {"guild_id": guild.id},
+            {"$set": {f"test_queue_modes.{mode_key(gamemode)}.last_activity_at": datetime.now(timezone.utc)}},
+            upsert=True,
+        )
         ticket_id = uuid4().hex[:10]
         entry = None
         async with self.test_queue_lock:
@@ -7932,14 +8092,53 @@ class PvPClubTiersCog(commands.Cog):
                 }},
             )
 
+    async def close_inactive_test_queues(self, guild: discord.Guild):
+        """Close queues that have had no queue activity for one hour."""
+        if self.db is None:
+            return
+        async with self.test_queue_lock:
+            config = await self.setting(guild.id)
+            modes = config.get("test_queue_modes") or {}
+            now = datetime.now(timezone.utc)
+            for gamemode in GAMEMODES:
+                key = mode_key(gamemode)
+                mode_config = modes.get(key) or {}
+                if not mode_config.get("open", False):
+                    continue
+                last_activity = mode_config.get("last_activity_at")
+                if not isinstance(last_activity, datetime):
+                    # Existing queues receive a fresh one-hour grace period.
+                    await self.db_call(
+                        self.settings.update_one,
+                        {"guild_id": guild.id},
+                        {"$set": {f"test_queue_modes.{key}.last_activity_at": now}},
+                        upsert=True,
+                    )
+                    continue
+                if last_activity.tzinfo is None:
+                    last_activity = last_activity.replace(tzinfo=timezone.utc)
+                if (now - last_activity).total_seconds() < 3600:
+                    continue
+                result = await self.db_call(
+                    self.settings.update_one,
+                    {"guild_id": guild.id, f"test_queue_modes.{key}.open": True,
+                     f"test_queue_modes.{key}.last_activity_at": mode_config.get("last_activity_at")},
+                    {"$set": {f"test_queue_modes.{key}.open": False,
+                              f"test_queue_modes.{key}.auto_closed_at": now}},
+                )
+                if result.modified_count:
+                    await self.refresh_test_queue_mode_panel(guild, gamemode)
+                    log.info("Automatically closed inactive %s test queue in guild %s", gamemode, guild.id)
+
     @tasks.loop(minutes=1)
     async def queue_recovery_watcher(self):
         for guild in list(self.bot.guilds):
             try:
                 await self.recover_interrupted_test_starts(guild)
                 await self.send_due_test_session_reminders(guild)
+                await self.close_inactive_test_queues(guild)
             except Exception:
-                log.exception("Could not recover queue entries or send session reminders in guild %s", guild.id)
+                log.exception("Could not recover queues, send reminders or close inactive queues in guild %s", guild.id)
 
     @queue_recovery_watcher.before_loop
     async def before_queue_recovery_watcher(self):
@@ -7973,8 +8172,6 @@ class PvPClubTiersCog(commands.Cog):
                 if config.get("test_queue_channel_id"):
                     await self.ensure_test_queue_panel(guild)
                     await self.ensure_test_request_panel(guild)
-                if config.get("tier_info_channel_id"):
-                    await self.ensure_tier_info_panel(guild)
                 if config.get("leaderboard_channel_id"):
                     await self.ensure_leaderboard_panel(guild)
                 await self.recover_interrupted_test_starts(guild)
