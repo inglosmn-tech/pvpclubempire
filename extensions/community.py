@@ -560,15 +560,25 @@ class CommunityCog(commands.Cog):
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message):
         if message.guild and not message.author.bot:
-            content_length = len(message.content or "")
+            # on_message_delete provides cached message content when Discord.py has
+            # the message in its cache. Never store message bodies permanently.
+            content = (message.content or "").strip()
+            visible_content = discord.utils.escape_markdown(content) if content else "*No text content (possibly an attachment, embed, or uncached message).*"
+            if len(visible_content) > 2500:
+                visible_content = visible_content[:2497] + "..."
+            attachment_lines = [
+                f"• {discord.utils.escape_markdown(item.filename)} ({item.url})"
+                for item in message.attachments[:5]
+            ]
+            attachment_text = "\\n".join(attachment_lines) if attachment_lines else "None"
             await self._log(
                 message.guild,
                 "Message deleted",
-                f"**Author:** {message.author} (`{message.author.id}`)\n"
-                f"**Channel:** {message.channel.mention}\n"
-                f"**Message ID:** `{message.id}`\n"
-                f"**Attachments:** {len(message.attachments)}\n"
-                f"**Content:** omitted from logs ({content_length} characters).",
+                f"**Author:** {message.author} (`{message.author.id}`)\\n"
+                f"**Channel:** {message.channel.mention}\\n"
+                f"**Message ID:** `{message.id}`\\n"
+                f"**Deleted content:**\\n{visible_content}\\n\\n"
+                f"**Attachments:**\\n{attachment_text}",
             )
 
     @commands.Cog.listener()
@@ -576,15 +586,21 @@ class CommunityCog(commands.Cog):
         if before.guild and not before.author.bot and (
             before.content != after.content or before.attachments != after.attachments or before.embeds != after.embeds
         ):
+            old_content = discord.utils.escape_markdown((before.content or "").strip()) or "*Empty*"
+            new_content = discord.utils.escape_markdown((after.content or "").strip()) or "*Empty*"
+            if len(old_content) > 1500:
+                old_content = old_content[:1497] + "..."
+            if len(new_content) > 1500:
+                new_content = new_content[:1497] + "..."
             await self._log(
                 before.guild,
                 "Message edited",
-                f"**Author:** {before.author} (`{before.author.id}`)\n"
-                f"**Channel:** {before.channel.mention}\n"
-                f"**Message ID:** `{after.id}`\n"
-                f"**Content changed:** {'Yes' if before.content != after.content else 'No'}\n"
-                f"**Attachments:** {len(before.attachments)} → {len(after.attachments)}\n"
-                "**Message content:** omitted from logs.",
+                f"**Author:** {before.author} (`{before.author.id}`)\\n"
+                f"**Channel:** {before.channel.mention}\\n"
+                f"**Message ID:** `{after.id}`\\n"
+                f"**Before:**\\n{old_content}\\n\\n"
+                f"**After:**\\n{new_content}\\n"
+                f"**Attachments:** {len(before.attachments)} → {len(after.attachments)}",
             )
 
     @commands.Cog.listener()
