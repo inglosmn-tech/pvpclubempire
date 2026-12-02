@@ -64,6 +64,36 @@ class SuggestionReviewView(discord.ui.View):
         await self._decide(interaction, "Rejected", 0xFF647C)
 
 
+class RoleDeleteConfirmView(discord.ui.View):
+    def __init__(self, *, requester_id: int, role: discord.Role):
+        super().__init__(timeout=30)
+        self.requester_id = requester_id
+        self.role = role
+        self.result: bool | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message("Only the moderator who started this confirmation can use these buttons.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Confirm delete", style=discord.ButtonStyle.danger, emoji="🗑️")
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.result = True
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(content=f"Deleting role {self.role.name}…", view=self)
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.result = False
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(content="Role deletion cancelled.", view=self)
+        self.stop()
+
+
 class CommunityCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -347,6 +377,126 @@ class CommunityCog(commands.Cog):
         self.bot.store.data.setdefault("birthday_channels", {})[str(ctx.guild.id)] = channel.id
         await self.bot.store.save()
         await ctx.reply(f"🎂 Birthday announcements will be posted in {channel.mention}.", mention_author=False)
+
+    @app_commands.command(name="role-create", description="Create a new server role.")
+    @app_commands.guild_only()
+    @app_commands.checks.has_permissions(manage_roles=True)
+    @app_commands.checks.bot_has_permissions(manage_roles=True)
+    @app_commands.describe(
+        name="Name for the new role",
+        colour="Optional hex colour, for example #5865F2",
+        hoist="Show members with this role separately in the member list",
+        mentionable="Allow members to mention this role",
+    )
+    async def role_create(
+        self,
+        interaction: discord.Interaction,
+        name: app_commands.Range[str, 1, 100],
+        colour: str | None = None,
+        hoist: bool = False,
+        mentionable: bool = False,
+    ):
+        guild = interaction.guild
+        actor = interaction.user
+        if guild is None or not isinstance(actor, discord.Member):
+            await interaction.response.send_message("This command can only be used in a server.", ephemeral=True)
+            return
+        if guild.me is None:
+            await interaction.response.send_message("I couldn't verify the bot's role hierarchy.", ephemeral=True)
+            return
+        parsed_colour = discord.Colour.default()
+        if colour:
+            raw = colour.strip().removeprefix("#")
+            if len(raw) != 6:
+                await interaction.response.send_message("Use a six-digit hex colour, for example #5865F2.", ephemeral=True)
+                return
+            try:
+                parsed_colour = discord.Colour(int(raw, 16))
+            except ValueError:
+                await interaction.response.send_message("That colour isn't valid. Use a hex value such as #5865F2.", ephemeral=True)
+                return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            role = await guild.create_role(
+                name=name.strip(),
+                colour=parsed_colour,
+                hoist=hoist,
+                mentionable=mentionable,
+                permissions=discord.Permissions.none(),
+                reason=f"Created by {actor} ({actor.id}) using /role-create",
+            )
+        except discord.Forbidden:
+            await interaction.followup.send("I can't create roles. Check my Manage Roles permission and role hierarchy.", ephemeral=True)
+            return
+        except discord.HTTPException:
+            log.exception("Could not create role in guild %s", guild.id)
+            await interaction.followup.send("Discord couldn't create that role. Please try again.", ephemeral=True)
+            return
+        await interaction.followup.send(
+            f"Created {role.mention} ({role.id}).\n"
+            f"Colour: #{role.colour.value:06X} • Hoisted: {hoist} • Mentionable: {mentionable}\n"
+            "The role starts with no special permissions.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @app_commands.command(name="role-delete", description="Delete a server role after confirmation.")
+    @app_commands.guild_only()
+    @app_commands.checks.has_permissions(manage_roles=True)
+    @app_commands.checks.bot_has_permissions(manage_roles=True)
+    @app_commands.describe(role="The role to delete")
+    async def role_delete(self, interaction: discord.Interaction, role: discord.Role):
+        guild = interaction.guild
+        actor = interaction.user
+        if guild is None or not isinstance(actor, discord.Member):
+            await interaction.response.send_message("This command can only be used in a server.", ephemeral=True)
+            return
+        if role.is_default() or role.managed:
+            await interaction.response.send_message("That role is managed by Discord or is the @everyone role and cannot be deleted here.", ephemeral=True)
+            return
+        if guild.me is None or role >= guild.me.top_role:
+            await interaction.response.send_message("My highest role must be above the role you want to delete.", ephemeral=True)
+            return
+        if not actor.guild_permissions.administrator and role >= actor.top_role:
+            await interaction.response.send_message("You can only delete roles below your highest role.", ephemeral=True)
+            return
+        view = RoleDeleteConfirmView(requester_id=actor.id, role=role)
+        await interaction.response.send_message(
+            f"Are you sure you want to permanently delete {role.name}? Members will lose this role and its permissions. This cannot be undone.",
+            view=view,
+            ephemeral=True,
+        )
+        await view.wait()
+        if view.result is not True:
+            if view.result is None:
+                for child in view.children:
+                    child.disabled = True
+                try:
+                    await interaction.edit_original_response(content="Confirmation expired. The role was not deleted.", view=view)
+                except discord.HTTPException:
+                    pass
+            return
+        fresh_role = guild.get_role(role.id)
+        fresh_actor = guild.get_member(actor.id)
+        if fresh_role is None:
+            await interaction.followup.send("That role no longer exists.", ephemeral=True)
+            return
+        if fresh_role.is_default() or fresh_role.managed or guild.me is None or fresh_role >= guild.me.top_role:
+            await interaction.followup.send("The role can no longer be safely deleted.", ephemeral=True)
+            return
+        if fresh_actor is None or (not fresh_actor.guild_permissions.administrator and fresh_role >= fresh_actor.top_role):
+            await interaction.followup.send("Your permissions or role hierarchy changed. Nothing was deleted.", ephemeral=True)
+            return
+        try:
+            await fresh_role.delete(reason=f"Deleted by {actor} ({actor.id}) using /role-delete")
+        except discord.Forbidden:
+            await interaction.followup.send("I can't delete that role. Check my Manage Roles permission and role hierarchy.", ephemeral=True)
+            return
+        except discord.HTTPException:
+            log.exception("Could not delete role %s in guild %s", role.id, guild.id)
+            await interaction.followup.send("Discord couldn't delete that role. Please try again.", ephemeral=True)
+            return
+        await interaction.followup.send(f"Deleted role {role.name}.", ephemeral=True)
 
     @app_commands.command(name="suggest", description="Submit a suggestion to the server's suggestion channel.")
     @app_commands.guild_only()
