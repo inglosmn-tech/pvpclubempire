@@ -25,7 +25,7 @@ async def check_short_utterance_flush():
     key = (123, 456)
     minimum = int(PCM_RATE * PCM_CHANNELS * PCM_WIDTH * AUDIO_MIN_FLUSH_SECONDS)
     cog.audio_last_packet = {key: time.monotonic() - 2}
-    cog.audio_buffers = defaultdict(bytearray, {key: bytearray(b"\\0" * minimum)})
+    cog.audio_buffers = defaultdict(bytearray, {key: bytearray(minimum)})
     cog.audio_flush_tasks = {}
     received = []
 
