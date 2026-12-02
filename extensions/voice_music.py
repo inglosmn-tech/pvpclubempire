@@ -31,6 +31,31 @@ try:
 except ImportError:  # Keep the rest of the bot usable if optional voice support is unavailable.
     voice_recv = None
 
+# discord-ext-voice-recv is experimental. A malformed/DAVE video packet must
+# never be allowed to kill its PacketRouter thread and silently stop moderation.
+if voice_recv is not None:
+    try:
+        from discord.ext.voice_recv.opus import PacketDecoder
+        _original_process_packet = PacketDecoder._process_packet
+
+        def _safe_process_packet(self, packet):
+            try:
+                return _original_process_packet(self, packet)
+            except Exception:
+                self._last_seq = getattr(packet, "sequence", self._last_seq)
+                self._last_ts = getattr(packet, "timestamp", self._last_ts)
+                if not self.sink.wants_opus():
+                    try:
+                        self._decoder = discord.opus.Decoder()
+                    except Exception:
+                        log.exception("Could not reset Opus decoder after a bad packet")
+                log.warning("Skipped an invalid voice packet; keeping the receive loop alive", exc_info=True)
+                return None
+
+        PacketDecoder._process_packet = _safe_process_packet
+    except Exception:
+        log.exception("Could not install voice receive packet recovery")
+
 try:
     import yt_dlp
 except ImportError:
@@ -213,6 +238,7 @@ class VoiceMusicCog(commands.Cog):
         form.add_field("file", wav.getvalue(), filename="voice.wav", content_type="audio/wav")
         form.add_field("model", "whisper-1")
         form.add_field("language", language[:12] or "en")
+        form.add_field("prompt", "Transcribe speech verbatim. Do not censor or omit profanity, slurs, or offensive words. Write the exact words spoken.")
         timeout = aiohttp.ClientTimeout(total=25)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
@@ -595,6 +621,8 @@ class VoiceMusicCog(commands.Cog):
         e = discord.Embed(title="PVPClub Empire • Voice Security", color=0x57D69A if vc else 0xF1C40F)
         e.add_field(name="Connection", value=vc.channel.mention if vc and vc.channel else "Disconnected", inline=True)
         e.add_field(name="Listening", value="Active" if vc and getattr(vc, "is_listening", lambda: False)() else "Inactive", inline=True)
+        e.add_field(name="Speech service", value="Ready" if OPENAI_API_KEY else "MISSING OPENAI_API_KEY", inline=True)
+        e.add_field(name="Receive support", value="Installed" if voice_recv else "MISSING voice-recv dependency", inline=True)
         e.add_field(name="Moderation", value="Enabled" if cfg.get("moderation") else "Disabled", inline=True)
         e.add_field(name="Segments", value=str(stats["segments"]), inline=True)
         e.add_field(name="Violations", value=str(stats["violations"]), inline=True)
