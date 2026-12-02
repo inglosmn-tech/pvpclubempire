@@ -65,8 +65,10 @@ log = logging.getLogger("pvpclub-empire.voice_music")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID")
 SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET")
-AUDIO_SECONDS = 5
-AUDIO_OVERLAP_SECONDS = 1
+AUDIO_SECONDS = 3
+AUDIO_OVERLAP_SECONDS = 0.5
+AUDIO_SILENCE_FLUSH_SECONDS = 0.8
+AUDIO_MIN_FLUSH_SECONDS = 0.35
 PCM_RATE = 48000
 PCM_CHANNELS = 2
 PCM_WIDTH = 2
@@ -183,8 +185,11 @@ class VoiceMusicCog(commands.Cog):
         self.audio_buffers: dict[tuple[int, int], bytearray] = defaultdict(bytearray)
         self.audio_last_sent: dict[tuple[int, int], float] = defaultdict(float)
         self.audio_locks: dict[tuple[int, int], asyncio.Lock] = {}
+        self.audio_flush_tasks: dict[tuple[int, int], asyncio.Task] = {}
+        self.audio_last_packet: dict[tuple[int, int], float] = {}
+        self.api_health: dict[str, Any] = {"status": "not_checked", "last_error": None, "last_error_at": None, "last_success_at": None, "quota_exceeded": False}
         self.last_slur_action: dict[tuple[int, int], float] = {}
-        self.stats: dict[int, dict[str, int]] = defaultdict(lambda: {"segments": 0, "violations": 0, "timeouts": 0, "warnings": 0})
+        self.stats: dict[int, dict[str, Any]] = defaultdict(lambda: {"segments": 0, "violations": 0, "timeouts": 0, "warnings": 0, "audio_packets": 0, "transcriptions": 0, "api_errors": 0, "last_transcription": None, "last_audio": None})
         self.music: dict[int, MusicState] = defaultdict(MusicState)
         self.switch_candidates: dict[int, tuple[int, float]] = {}
         self.spotify_token: tuple[str, float] | None = None
@@ -205,6 +210,8 @@ class VoiceMusicCog(commands.Cog):
 
     def cog_unload(self):
         self.auto_voice.cancel()
+        for task in self.audio_flush_tasks.values():
+            task.cancel()
         for state in self.music.values():
             if state.idle_task:
                 state.idle_task.cancel()
@@ -254,10 +261,27 @@ class VoiceMusicCog(commands.Cog):
                 headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
             ) as response:
                 if response.status != 200:
-                    log.warning("Voice transcription returned HTTP %s", response.status)
-                    return None
+                    try:
+                        payload = await response.json()
+                    except Exception:
+                        payload = {}
+                    error = payload.get("error", {}) if isinstance(payload, dict) else {}
+                    error_type = str(error.get("type") or "unknown")
+                    error_code = str(error.get("code") or "unknown")
+                    message = str(error.get("message") or "")[:240]
+                    quota = response.status == 429 and (error_code in {"insufficient_quota", "billing_hard_limit_reached"} or error_type == "insufficient_quota")
+                    self.api_health.update({
+                        "status": "quota_exceeded" if quota else "error",
+                        "last_error": f"HTTP {response.status} · {error_type}/{error_code}" + (f" · {message}" if message else ""),
+                        "last_error_at": discord.utils.utcnow().isoformat(),
+                        "quota_exceeded": quota,
+                    })
+                    log.error("Voice transcription API failed: HTTP %s type=%s code=%s message=%s", response.status, error_type, error_code, message or "no message")
+                    raise RuntimeError(f"OpenAI transcription failed: HTTP {response.status} ({error_type}/{error_code})")
                 data = await response.json()
-                return str(data.get("text", "")).strip() or None
+                transcript = str(data.get("text", "")).strip() or None
+                self.api_health.update({"status": "working", "last_success_at": discord.utils.utcnow().isoformat(), "last_error": None, "quota_exceeded": False})
+                return transcript
 
     async def _classify(self, text: str) -> tuple[str | None, float]:
         # Automatic timeouts are deliberately limited to configured N-word
@@ -266,22 +290,52 @@ class VoiceMusicCog(commands.Cog):
 
     def accept_pcm(self, guild_id: int, user_id: int, pcm: bytes):
         key = (guild_id, user_id)
+        now = time.monotonic()
+        self.audio_last_packet[key] = now
+        self.stats[guild_id]["audio_packets"] += 1
+        self.stats[guild_id]["last_audio"] = discord.utils.utcnow().isoformat()
         buffer = self.audio_buffers[key]
         buffer.extend(pcm)
-        threshold = PCM_RATE * PCM_CHANNELS * PCM_WIDTH * AUDIO_SECONDS
-        # Keep a bounded buffer even if a transcription worker is delayed.
-        if len(buffer) > threshold * 2:
+        bytes_per_second = PCM_RATE * PCM_CHANNELS * PCM_WIDTH
+        threshold = bytes_per_second * AUDIO_SECONDS
+        # Emit full windows during continuous speech, retaining a small overlap.
+        if len(buffer) > threshold * 3:
             del buffer[:-threshold]
-        if len(buffer) >= threshold and time.monotonic() - self.audio_last_sent[key] >= AUDIO_SECONDS:
+        while len(buffer) >= threshold:
             chunk = bytes(buffer[:threshold])
-            overlap = PCM_RATE * PCM_CHANNELS * PCM_WIDTH * AUDIO_OVERLAP_SECONDS
-            del buffer[:max(0, threshold - overlap)]
-            self.audio_last_sent[key] = time.monotonic()
+            overlap = int(bytes_per_second * AUDIO_OVERLAP_SECONDS)
+            del buffer[:max(1, threshold - overlap)]
+            self.audio_last_sent[key] = now
             asyncio.create_task(self.process_audio(guild_id, user_id, chunk))
+        # Flush short utterances after speech stops so a single word is not lost.
+        task = self.audio_flush_tasks.get(key)
+        if task is None or task.done():
+            self.audio_flush_tasks[key] = asyncio.create_task(self._flush_after_silence(key))
+
+    async def _flush_after_silence(self, key: tuple[int, int]):
+        try:
+            while True:
+                await asyncio.sleep(AUDIO_SILENCE_FLUSH_SECONDS)
+                if time.monotonic() - self.audio_last_packet.get(key, 0.0) < AUDIO_SILENCE_FLUSH_SECONDS:
+                    continue
+                buffer = self.audio_buffers.get(key)
+                if buffer:
+                    minimum = int(PCM_RATE * PCM_CHANNELS * PCM_WIDTH * AUDIO_MIN_FLUSH_SECONDS)
+                    chunk = bytes(buffer)
+                    buffer.clear()
+                    if len(chunk) >= minimum:
+                        asyncio.create_task(self.process_audio(key[0], key[1], chunk))
+                return
+        finally:
+            self.audio_flush_tasks.pop(key, None)
 
     async def process_audio(self, guild_id: int, user_id: int, pcm: bytes):
         cfg = _settings(self.bot, guild_id)
-        if not cfg.get("moderation") or not OPENAI_API_KEY:
+        if not cfg.get("moderation"):
+            return
+        if not OPENAI_API_KEY:
+            self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
+            log.error("Voice moderation cannot transcribe: OPENAI_API_KEY is missing")
             return
         lock = self.audio_locks.setdefault((guild_id, user_id), asyncio.Lock())
         async with lock:
@@ -294,11 +348,17 @@ class VoiceMusicCog(commands.Cog):
             self.stats[guild_id]["segments"] += 1
             try:
                 transcript = await self._transcribe(pcm, str(cfg.get("language", "en")))
-            except Exception:
+            except Exception as exc:
+                self.stats[guild_id]["api_errors"] += 1
+                self.api_health.setdefault("last_error", str(exc))
                 log.exception("Voice transcription failed for guild %s", guild_id)
                 return
             if not transcript:
+                log.info("Voice audio segment from user %s in guild %s produced no transcript", user_id, guild_id)
                 return
+            self.stats[guild_id]["transcriptions"] += 1
+            self.stats[guild_id]["last_transcription"] = discord.utils.utcnow().isoformat()
+            log.info("Voice transcription completed for user %s in guild %s (transcript omitted from logs)", user_id, guild_id)
             category, confidence = await self._classify(transcript)
             if category != "slur":
                 return
@@ -457,7 +517,11 @@ class VoiceMusicCog(commands.Cog):
     async def _ensure_listener(self, guild: discord.Guild):
         cfg = _settings(self.bot, guild.id)
         vc = guild.voice_client
-        if not (voice_recv and OPENAI_API_KEY and cfg.get("moderation") and vc and vc.is_connected()):
+        if not (voice_recv and cfg.get("moderation") and vc and vc.is_connected()):
+            return
+        if not OPENAI_API_KEY:
+            self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
+            log.error("Voice receive is connected but transcription is disabled: OPENAI_API_KEY is missing")
             return
         if vc.is_listening():
             return
