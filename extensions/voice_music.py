@@ -1,0 +1,775 @@
+"""Voice safety and music tools for PVPClub Empire.
+
+Voice reception is opt-in and visibly announced. Audio is held in short in-memory
+per-speaker buffers, transcribed, then discarded; raw audio is never persisted.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import os
+import random
+import re
+import shutil
+import time
+import wave
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlparse
+
+import aiohttp
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+try:
+    from discord.ext import voice_recv
+except ImportError:  # Keep the rest of the bot usable if optional voice support is unavailable.
+    voice_recv = None
+
+try:
+    import yt_dlp
+except ImportError:
+    yt_dlp = None
+
+log = logging.getLogger("pvpclub-empire.voice_music")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID")
+SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET")
+AUDIO_SECONDS = 5
+PCM_RATE = 48000
+PCM_CHANNELS = 2
+PCM_WIDTH = 2
+MAX_QUEUE = 100
+MAX_PLAYLIST = 50
+SLUR_PATTERNS = (
+    re.compile(r"(?<![a-z0-9])n[i1!|][gq]{1,2}[e3a@][r]?s?(?![a-z0-9])", re.I),
+    re.compile(r"(?<![a-z0-9])n[i1!|][gq]{1,2}[a@][h]?s?(?![a-z0-9])", re.I),
+)
+SEVERITY_SECONDS = {
+    "slur": 15 * 60, "hate": 30 * 60, "threat": 60 * 60,
+    "harassment": 15 * 60, "disruption": 5 * 60,
+}
+
+
+def _settings(bot: commands.Bot, guild_id: int) -> dict[str, Any]:
+    all_settings = bot.store.data.setdefault("voice_music_settings", {})
+    return all_settings.setdefault(str(guild_id), {
+        "enabled": False, "auto_join": False, "moderation": False, "music": True,
+        "log_channel_id": None, "alert_channel_id": None, "excluded_channels": [],
+        "excluded_categories": [], "exempt_roles": [], "language": "en",
+        "switch_after": 180, "idle_disconnect": 300, "retention_days": 7,
+    })
+
+
+async def _save(bot: commands.Bot) -> None:
+    await bot.store.save()
+
+
+def _is_staff(member: discord.Member) -> bool:
+    p = member.guild_permissions
+    return p.manage_guild or p.administrator or p.manage_messages
+
+
+def _normalise(text: str) -> str:
+    value = text.casefold()
+    value = value.replace("0", "o").replace("1", "i").replace("3", "e").replace("@", "a")
+    value = re.sub(r"[^a-z0-9]+", "", value)
+    return value
+
+
+def _is_slur(text: str) -> bool:
+    compact = _normalise(text)
+    variants = {"nigger", "niggers", "nigga", "niggas"}
+    if any(v in compact for v in variants):
+        return True
+    return any(pattern.search(text) for pattern in SLUR_PATTERNS)
+
+
+class SpeakerSink(voice_recv.AudioSink if voice_recv else object):
+    """Thread-safe handoff of decoded per-speaker PCM to the asyncio loop."""
+    def __init__(self, cog: "VoiceMusicCog", guild_id: int, loop: asyncio.AbstractEventLoop):
+        if voice_recv:
+            super().__init__()
+        self.cog = cog
+        self.guild_id = guild_id
+        self.loop = loop
+
+    def wants_opus(self) -> bool:
+        return False
+
+    def write(self, user, data):
+        if user is None or getattr(user, "bot", False) or not getattr(data, "pcm", None):
+            return
+        payload = bytes(data.pcm)
+        self.loop.call_soon_threadsafe(self.cog.accept_pcm, self.guild_id, int(user.id), payload)
+
+    def cleanup(self):
+        return
+
+
+@dataclass
+class Track:
+    title: str
+    webpage_url: str
+    stream_url: str
+    duration: int | None
+    requester_id: int
+    thumbnail: str | None = None
+    source: str = "YouTube"
+
+
+class MusicState:
+    def __init__(self):
+        self.queue: deque[Track] = deque()
+        self.current: Track | None = None
+        self.loop_mode = "off"
+        self.volume = 0.65
+        self.text_channel_id: int | None = None
+        self.started_at = 0.0
+        self.lock = asyncio.Lock()
+        self.idle_task: asyncio.Task | None = None
+
+
+class VoiceMusicCog(commands.Cog):
+    voice_group = app_commands.Group(name="voice", description="Voice moderation and automatic voice presence")
+    mod_group = app_commands.Group(name="voice-mod", description="Voice moderation history and controls")
+    music_group = app_commands.Group(name="music", description="Music playback controls")
+
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+        self.audio_buffers: dict[tuple[int, int], bytearray] = defaultdict(bytearray)
+        self.audio_last_sent: dict[tuple[int, int], float] = defaultdict(float)
+        self.audio_locks: dict[tuple[int, int], asyncio.Lock] = {}
+        self.stats: dict[int, dict[str, int]] = defaultdict(lambda: {"segments": 0, "violations": 0, "timeouts": 0, "warnings": 0})
+        self.music: dict[int, MusicState] = defaultdict(MusicState)
+        self.switch_candidates: dict[int, tuple[int, float]] = {}
+        self.spotify_token: tuple[str, float] | None = None
+        self._voice_warning_sent = False
+
+    async def cog_load(self):
+        if self.bot.store.pool is not None:
+            await self.bot.store.pool.execute("""CREATE TABLE IF NOT EXISTS pvpclub_voice_incidents (
+                id BIGSERIAL PRIMARY KEY, guild_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+                category TEXT NOT NULL, confidence DOUBLE PRECISION NOT NULL DEFAULT 0,
+                action TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )""")
+            await self.bot.store.pool.execute("""CREATE INDEX IF NOT EXISTS pvpclub_voice_incidents_user_idx
+                ON pvpclub_voice_incidents(guild_id,user_id,created_at DESC)""")
+        if not self.auto_voice.is_running():
+            self.auto_voice.start()
+
+    def cog_unload(self):
+        self.auto_voice.cancel()
+        for state in self.music.values():
+            if state.idle_task:
+                state.idle_task.cancel()
+
+    def _pool(self):
+        return getattr(self.bot.store, "pool", None)
+
+    async def _incident(self, guild_id: int, user_id: int, category: str, confidence: float, action: str):
+        pool = self._pool()
+        if pool:
+            await pool.execute(
+                "INSERT INTO pvpclub_voice_incidents(guild_id,user_id,category,confidence,action) VALUES($1,$2,$3,$4,$5)",
+                guild_id, user_id, category, confidence, action,
+            )
+
+    async def _log(self, guild: discord.Guild, embed: discord.Embed, *, alert: bool = False):
+        cfg = _settings(self.bot, guild.id)
+        channel_id = cfg.get("alert_channel_id") if alert else cfg.get("log_channel_id")
+        channel = guild.get_channel(int(channel_id)) if channel_id else None
+        if channel is None and alert:
+            channel_id = cfg.get("log_channel_id")
+            channel = guild.get_channel(int(channel_id)) if channel_id else None
+        if isinstance(channel, discord.TextChannel):
+            try:
+                await channel.send(embed=embed)
+            except discord.HTTPException:
+                log.warning("Could not send voice moderation log in guild %s", guild.id)
+
+    async def _transcribe(self, pcm: bytes) -> str | None:
+        if not OPENAI_API_KEY:
+            return None
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as out:
+            out.setnchannels(PCM_CHANNELS)
+            out.setsampwidth(PCM_WIDTH)
+            out.setframerate(PCM_RATE)
+            out.writeframes(pcm)
+        form = aiohttp.FormData()
+        form.add_field("file", wav.getvalue(), filename="voice.wav", content_type="audio/wav")
+        form.add_field("model", "whisper-1")
+        form.add_field("language", "en")
+        timeout = aiohttp.ClientTimeout(total=25)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                "https://api.openai.com/v1/audio/transcriptions", data=form,
+                headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+            ) as response:
+                if response.status != 200:
+                    log.warning("Voice transcription returned HTTP %s", response.status)
+                    return None
+                data = await response.json()
+                return str(data.get("text", "")).strip() or None
+
+    async def _classify(self, text: str) -> tuple[str | None, float]:
+        if _is_slur(text):
+            return "slur", 0.99
+        if not OPENAI_API_KEY:
+            return None, 0.0
+        timeout = aiohttp.ClientTimeout(total=12)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    "https://api.openai.com/v1/moderations",
+                    json={"model": "omni-moderation-latest", "input": text},
+                    headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+                ) as response:
+                    if response.status != 200:
+                        return None, 0.0
+                    payload = await response.json()
+            result = payload["results"][0]
+            scores = result.get("category_scores", {})
+            choices = [
+                ("threat", float(scores.get("hate/threatening", 0))),
+                ("hate", float(scores.get("hate", 0))),
+                ("harassment", float(scores.get("harassment", 0))),
+                ("disruption", float(scores.get("harassment/threatening", 0))),
+            ]
+            category, confidence = max(choices, key=lambda x: x[1])
+            return (category, confidence) if confidence >= 0.88 else (None, confidence)
+        except Exception:
+            log.exception("Voice text moderation request failed")
+            return None, 0.0
+
+    def accept_pcm(self, guild_id: int, user_id: int, pcm: bytes):
+        key = (guild_id, user_id)
+        buffer = self.audio_buffers[key]
+        buffer.extend(pcm)
+        threshold = PCM_RATE * PCM_CHANNELS * PCM_WIDTH * AUDIO_SECONDS
+        # Keep a bounded buffer even if a transcription worker is delayed.
+        if len(buffer) > threshold * 2:
+            del buffer[:-threshold]
+        if len(buffer) >= threshold and time.monotonic() - self.audio_last_sent[key] >= AUDIO_SECONDS:
+            chunk = bytes(buffer[:threshold])
+            del buffer[:threshold]
+            self.audio_last_sent[key] = time.monotonic()
+            asyncio.create_task(self.process_audio(guild_id, user_id, chunk))
+
+    async def process_audio(self, guild_id: int, user_id: int, pcm: bytes):
+        cfg = _settings(self.bot, guild_id)
+        if not cfg.get("moderation") or not OPENAI_API_KEY:
+            return
+        lock = self.audio_locks.setdefault((guild_id, user_id), asyncio.Lock())
+        if lock.locked():
+            return
+        async with lock:
+            guild = self.bot.get_guild(guild_id)
+            member = guild.get_member(user_id) if guild else None
+            if not guild or not member or member.bot:
+                return
+            if any(role.id in cfg.get("exempt_roles", []) for role in member.roles):
+                return
+            self.stats[guild_id]["segments"] += 1
+            try:
+                transcript = await self._transcribe(pcm)
+            except Exception:
+                log.exception("Voice transcription failed for guild %s", guild_id)
+                return
+            if not transcript:
+                return
+            category, confidence = await self._classify(transcript)
+            if not category:
+                return
+            duration = SEVERITY_SECONDS.get(category, 15 * 60)
+            if category == "slur":
+                duration = 15 * 60
+            try:
+                if member.id == guild.owner_id or member == guild.me or not guild.me.guild_permissions.moderate_members:
+                    await self._incident(guild_id, user_id, category, confidence, "staff-review")
+                    return
+                if member.top_role >= guild.me.top_role:
+                    await self._incident(guild_id, user_id, category, confidence, "hierarchy-blocked")
+                    return
+                await member.timeout(discord.utils.utcnow() + discord.timedelta(seconds=duration), reason=f"Voice moderation: {category}")
+                action = f"Timed out for {duration // 60} minutes"
+                self.stats[guild_id]["timeouts"] += 1
+                self.stats[guild_id]["violations"] += 1
+                await self._incident(guild_id, user_id, category, confidence, action)
+                embed = discord.Embed(title="🔊 Voice Security Enforcement", color=0xE74C3C)
+                embed.add_field(name="Member", value=member.mention, inline=True)
+                embed.add_field(name="Violation", value=category.replace("_", " ").title(), inline=True)
+                embed.add_field(name="Confidence", value=f"{confidence:.0%}", inline=True)
+                embed.add_field(name="Action", value=action, inline=False)
+                embed.set_footer(text="Audio is not retained. Transcription evidence is not stored.")
+                await self._log(guild, embed, alert=category in {"slur", "threat"})
+                try:
+                    await member.send(f"You were timed out in **{guild.name}** for a voice-chat moderation violation ({category}).")
+                except discord.HTTPException:
+                    pass
+            except discord.Forbidden:
+                log.warning("Missing permission to timeout voice offender %s in %s", user_id, guild_id)
+                await self._incident(guild_id, user_id, category, confidence, "permission-denied")
+
+    @tasks.loop(seconds=30)
+    async def auto_voice(self):
+        if voice_recv is None:
+            return
+        for guild in self.bot.guilds:
+            cfg = _settings(self.bot, guild.id)
+            if not cfg.get("enabled") or not cfg.get("auto_join"):
+                continue
+            candidates = []
+            for channel in guild.voice_channels:
+                if channel.id in cfg.get("excluded_channels", []) or (channel.category_id in cfg.get("excluded_categories", [])):
+                    continue
+                if guild.afk_channel_id and channel.id == guild.afk_channel_id:
+                    continue
+                humans = [m for m in channel.members if not m.bot]
+                if humans:
+                    candidates.append((len(humans), channel))
+            if not candidates:
+                continue
+            candidates.sort(key=lambda x: x[0], reverse=True)
+            best = candidates[0][1]
+            current = guild.voice_client
+            if current and current.is_connected():
+                if current.channel and current.channel.id == best.id:
+                    continue
+                current_count = len([m for m in current.channel.members if not m.bot]) if current.channel else 0
+                if len(best.members) < current_count + 2:
+                    continue
+                candidate = self.switch_candidates.get(guild.id)
+                if not candidate or candidate[0] != best.id:
+                    self.switch_candidates[guild.id] = (best.id, time.monotonic())
+                    continue
+                if time.monotonic() - candidate[1] < int(cfg.get("switch_after", 180)):
+                    continue
+                if self.music[guild.id].current:
+                    continue
+                try:
+                    await current.disconnect(force=True)
+                except discord.HTTPException:
+                    continue
+            try:
+                vc = await best.connect(cls=voice_recv.VoiceRecvClient)
+                if cfg.get("moderation") and OPENAI_API_KEY:
+                    vc.listen(SpeakerSink(self, guild.id, self.bot.loop))
+            except Exception:
+                log.exception("Automatic voice join failed in guild %s", guild.id)
+
+    @auto_voice.before_loop
+    async def before_auto_voice(self):
+        await self.bot.wait_until_ready()
+
+    async def _join(self, channel: discord.VoiceChannel, *, listen: bool):
+        if voice_recv is None:
+            raise RuntimeError("Voice receive support is not installed.")
+        guild = channel.guild
+        vc = guild.voice_client
+        if vc and vc.is_connected():
+            if vc.channel.id != channel.id:
+                await vc.move_to(channel)
+        else:
+            vc = await channel.connect(cls=voice_recv.VoiceRecvClient)
+        cfg = _settings(self.bot, guild.id)
+        if listen and cfg.get("moderation") and OPENAI_API_KEY and not vc.is_listening():
+            vc.listen(SpeakerSink(self, guild.id, self.bot.loop))
+        return vc
+
+    async def _resolve_track(self, query: str, requester_id: int) -> list[Track]:
+        if yt_dlp is None:
+            raise RuntimeError("yt-dlp is not installed.")
+        options = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "playlistend": MAX_PLAYLIST, "default_search": "ytsearch1", "noplaylist": False}
+        def extract():
+            with yt_dlp.YoutubeDL(options) as ydl:
+                return ydl.extract_info(query, download=False)
+        info = await asyncio.to_thread(extract)
+        entries = info.get("entries") if isinstance(info, dict) else None
+        if entries is not None:
+            tracks = []
+            for item in entries:
+                if not item:
+                    continue
+                url = item.get("url") or item.get("webpage_url")
+                webpage = item.get("webpage_url") or (f"https://www.youtube.com/watch?v={item.get('id')}" if item.get("id") else None)
+                if not webpage:
+                    continue
+                tracks.append(Track(str(item.get("title") or "Unknown title"), webpage, str(url or webpage), int(item["duration"]) if item.get("duration") else None, requester_id, item.get("thumbnail")))
+            return tracks[:MAX_PLAYLIST]
+        if not info:
+            return []
+        webpage = info.get("webpage_url") or query
+        # Resolve the playable stream URL at playback time to avoid expired URLs.
+        return [Track(str(info.get("title") or "Unknown title"), webpage, webpage, int(info["duration"]) if info.get("duration") else None, requester_id, info.get("thumbnail"))]
+
+    async def _refresh_stream(self, track: Track) -> str:
+        def extract():
+            with yt_dlp.YoutubeDL({"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noplaylist": True}) as ydl:
+                return ydl.extract_info(track.webpage_url, download=False)
+        info = await asyncio.to_thread(extract)
+        return str(info.get("url") or track.webpage_url)
+
+    async def _start_next(self, guild: discord.Guild):
+        state = self.music[guild.id]
+        async with state.lock:
+            if state.current and state.loop_mode == "track":
+                track = state.current
+            elif state.queue:
+                if state.current and state.loop_mode == "queue":
+                    state.queue.append(state.current)
+                track = state.queue.popleft()
+            else:
+                state.current = None
+                state.started_at = 0
+                return
+            state.current = track
+        vc = guild.voice_client
+        if not vc or not vc.is_connected():
+            return
+        try:
+            stream = await self._refresh_stream(track)
+            source = discord.PCMVolumeTransformer(
+                discord.FFmpegPCMAudio(stream, before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5", options="-vn"),
+                volume=state.volume,
+            )
+            state.started_at = time.monotonic()
+            def after(error):
+                if error:
+                    log.warning("Music playback ended with an error: %s", error)
+                self.bot.loop.call_soon_threadsafe(lambda: asyncio.create_task(self._start_next(guild)))
+            vc.play(source, after=after)
+        except Exception:
+            log.exception("Could not start music track in guild %s", guild.id)
+            await self._start_next(guild)
+
+    async def _spotify_tracks(self, url: str, requester_id: int) -> list[Track]:
+        if not (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET):
+            raise RuntimeError("Spotify playlist support needs SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Render.")
+        parsed = urlparse(url)
+        parts = parsed.path.strip("/").split("/")
+        if len(parts) < 2 or parts[0] not in {"playlist", "album", "track"}:
+            raise RuntimeError("Unsupported Spotify link.")
+        kind, item_id = parts[0], parts[1]
+        now = time.monotonic()
+        if not self.spotify_token or self.spotify_token[1] < now + 30:
+            import base64
+            credentials = base64.b64encode(f"{SPOTIFY_CLIENT_ID}:{SPOTIFY_CLIENT_SECRET}".encode()).decode()
+            async with aiohttp.ClientSession() as session:
+                async with session.post("https://accounts.spotify.com/api/token", data={"grant_type": "client_credentials"}, headers={"Authorization": f"Basic {credentials}"}) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError("Spotify authentication failed.")
+                    token_data = await resp.json()
+            self.spotify_token = (token_data["access_token"], now + int(token_data.get("expires_in", 3600)))
+        token = self.spotify_token[0]
+        endpoint = "playlists" if kind == "playlist" else "albums" if kind == "album" else "tracks"
+        api_url = f"https://api.spotify.com/v1/{endpoint}/{item_id}"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(api_url, headers={"Authorization": f"Bearer {token}"}) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"Spotify metadata lookup failed (HTTP {resp.status}).")
+                data = await resp.json()
+        items = data.get("tracks", {}).get("items", []) if kind in {"playlist", "album"} else [{"track": data}]
+        results = []
+        for item in items[:MAX_PLAYLIST]:
+            track = item.get("track") if kind == "playlist" else item
+            if not track:
+                continue
+            artists = ", ".join(a.get("name", "") for a in track.get("artists", []))
+            title = str(track.get("name", ""))
+            # Spotify supplies metadata only; playback is searched on YouTube, never ripped from Spotify.
+            results.extend(await self._resolve_track(f"ytsearch1:{title} {artists}", requester_id))
+        return results[:MAX_PLAYLIST]
+
+    async def _ensure_music_voice(self, interaction: discord.Interaction):
+        member = interaction.user
+        if not isinstance(member, discord.Member) or not member.voice or not member.voice.channel:
+            raise RuntimeError("Join a voice channel first.")
+        cfg = _settings(self.bot, interaction.guild_id)
+        if not cfg.get("music", True):
+            raise RuntimeError("Music is disabled in this server.")
+        return await self._join(member.voice.channel, listen=bool(cfg.get("moderation")))
+
+    def _can_control(self, interaction: discord.Interaction) -> bool:
+        member = interaction.user
+        vc = interaction.guild.voice_client if interaction.guild else None
+        return isinstance(member, discord.Member) and (
+            member.guild_permissions.manage_guild or (vc and member.voice and member.voice.channel == vc.channel)
+        )
+
+    @voice_group.command(name="setup", description="Enable voice security and automatic voice presence")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_setup(self, interaction: discord.Interaction):
+        cfg = _settings(self.bot, interaction.guild_id)
+        cfg["enabled"] = True
+        cfg["auto_join"] = True
+        cfg["moderation"] = bool(OPENAI_API_KEY and voice_recv)
+        await _save(self.bot)
+        e = discord.Embed(title="🔊 PVPClub Empire Voice Setup", color=0x5865F2)
+        e.description = "Automatic voice joining is enabled. Voice moderation is " + ("ready to configure." if cfg["moderation"] else "not active yet.")
+        e.add_field(name="Privacy", value="When enabled, short audio segments are sent to the configured speech service for transcription. Raw audio is not saved. Tell members before enabling monitoring.", inline=False)
+        if not OPENAI_API_KEY:
+            e.add_field(name="Missing service", value="Set OPENAI_API_KEY in Render to enable transcription and AI text moderation.", inline=False)
+        if not voice_recv:
+            e.add_field(name="Missing voice receive", value="Install discord-ext-voice-recv and voice support dependencies.", inline=False)
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
+    @voice_group.command(name="join", description="Join your current voice channel")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_join(self, interaction: discord.Interaction):
+        if not isinstance(interaction.user, discord.Member) or not interaction.user.voice or not interaction.user.voice.channel:
+            await interaction.response.send_message("Join a voice channel first.", ephemeral=True); return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            vc = await self._join(interaction.user.voice.channel, listen=True)
+            await interaction.followup.send(f"Connected to **{vc.channel.name}**.", ephemeral=True)
+        except Exception as exc:
+            await interaction.followup.send(f"Could not join: {exc}", ephemeral=True)
+
+    @voice_group.command(name="leave", description="Disconnect the voice bot")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_leave(self, interaction: discord.Interaction):
+        vc = interaction.guild.voice_client
+        if vc:
+            await vc.disconnect(force=True)
+        await interaction.response.send_message("Disconnected from voice.", ephemeral=True)
+
+    @voice_group.command(name="status", description="Show voice moderation and connection status")
+    async def voice_status(self, interaction: discord.Interaction):
+        cfg = _settings(self.bot, interaction.guild_id)
+        vc = interaction.guild.voice_client
+        stats = self.stats[interaction.guild_id]
+        e = discord.Embed(title="PVPClub Empire • Voice Security", color=0x57D69A if vc else 0xF1C40F)
+        e.add_field(name="Connection", value=vc.channel.mention if vc and vc.channel else "Disconnected", inline=True)
+        e.add_field(name="Listening", value="Active" if vc and getattr(vc, "is_listening", lambda: False)() else "Inactive", inline=True)
+        e.add_field(name="Moderation", value="Enabled" if cfg.get("moderation") else "Disabled", inline=True)
+        e.add_field(name="Segments", value=str(stats["segments"]), inline=True)
+        e.add_field(name="Violations", value=str(stats["violations"]), inline=True)
+        e.add_field(name="Timeouts", value=str(stats["timeouts"]), inline=True)
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
+    @voice_group.command(name="config", description="Toggle automatic joining and voice moderation")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.describe(moderation="Enable disclosed AI voice moderation", auto_join="Auto-join the busiest eligible voice channel")
+    async def voice_config(self, interaction: discord.Interaction, moderation: bool, auto_join: bool):
+        if moderation and (not OPENAI_API_KEY or voice_recv is None):
+            await interaction.response.send_message("Voice moderation needs OPENAI_API_KEY and discord-ext-voice-recv installed.", ephemeral=True); return
+        cfg = _settings(self.bot, interaction.guild_id)
+        cfg["moderation"], cfg["auto_join"], cfg["enabled"] = moderation, auto_join, True
+        await _save(self.bot)
+        if interaction.guild.voice_client and moderation and not interaction.guild.voice_client.is_listening():
+            interaction.guild.voice_client.listen(SpeakerSink(self, interaction.guild_id, self.bot.loop))
+        elif interaction.guild.voice_client and not moderation and interaction.guild.voice_client.is_listening():
+            interaction.guild.voice_client.stop_listening()
+        await interaction.response.send_message(f"Voice moderation: **{moderation}** • Auto-join: **{auto_join}**", ephemeral=True)
+
+    @voice_group.command(name="blacklist-channel", description="Exclude a voice channel from automatic joining")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_blacklist(self, interaction: discord.Interaction, channel: discord.VoiceChannel):
+        cfg = _settings(self.bot, interaction.guild_id)
+        if channel.id not in cfg["excluded_channels"]:
+            cfg["excluded_channels"].append(channel.id)
+        await _save(self.bot)
+        await interaction.response.send_message(f"Excluded {channel.mention}.", ephemeral=True)
+
+    @voice_group.command(name="whitelist-channel", description="Allow a voice channel for automatic joining")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_whitelist(self, interaction: discord.Interaction, channel: discord.VoiceChannel):
+        cfg = _settings(self.bot, interaction.guild_id)
+        cfg["excluded_channels"] = [x for x in cfg["excluded_channels"] if x != channel.id]
+        await _save(self.bot)
+        await interaction.response.send_message(f"Allowed {channel.mention}.", ephemeral=True)
+
+    @voice_group.command(name="dashboard", description="Show voice moderation system health")
+    async def voice_dashboard(self, interaction: discord.Interaction):
+        cfg = _settings(self.bot, interaction.guild_id)
+        vc = interaction.guild.voice_client
+        stats = self.stats[interaction.guild_id]
+        e = discord.Embed(title="PVPClub Empire • Voice Security Operations", color=0x5865F2)
+        e.add_field(name="Status", value="🟢 Connected" if vc else "🟠 Disconnected", inline=True)
+        e.add_field(name="Channel", value=vc.channel.name if vc and vc.channel else "None", inline=True)
+        e.add_field(name="Monitoring", value="🟢 Active" if cfg.get("moderation") and vc and vc.is_listening() else "🔴 Inactive", inline=True)
+        e.add_field(name="Transcriptions", value=str(stats["segments"]), inline=True)
+        e.add_field(name="Violations", value=str(stats["violations"]), inline=True)
+        e.add_field(name="Timeouts", value=str(stats["timeouts"]), inline=True)
+        e.set_footer(text="Raw voice audio is not retained.")
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
+    @mod_group.command(name="history", description="Show recent voice moderation actions for a member")
+    @app_commands.checks.has_permissions(manage_messages=True)
+    async def voice_history(self, interaction: discord.Interaction, user: discord.Member):
+        pool = self._pool()
+        if not pool:
+            await interaction.response.send_message("Persistent incident history is unavailable.", ephemeral=True); return
+        rows = await pool.fetch("""SELECT category,confidence,action,created_at FROM pvpclub_voice_incidents
+            WHERE guild_id=$1 AND user_id=$2 ORDER BY created_at DESC LIMIT 10""", interaction.guild_id, user.id)
+        e = discord.Embed(title=f"Voice history • {user}", color=0x5865F2)
+        if not rows:
+            e.description = "No recorded incidents."
+        else:
+            e.description = "\n".join(f"• **{r['category']}** — {r['action']} ({discord.utils.format_dt(r['created_at'], style='R')})" for r in rows)
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
+    @mod_group.command(name="stats", description="Show voice moderation totals")
+    @app_commands.checks.has_permissions(manage_messages=True)
+    async def voice_stats(self, interaction: discord.Interaction):
+        s = self.stats[interaction.guild_id]
+        await interaction.response.send_message(f"Segments: **{s['segments']}** • Violations: **{s['violations']}** • Timeouts: **{s['timeouts']}**", ephemeral=True)
+
+    @mod_group.command(name="exempt-add", description="Exempt a role from automatic voice timeouts")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_exempt_add(self, interaction: discord.Interaction, role: discord.Role):
+        cfg = _settings(self.bot, interaction.guild_id)
+        if role.id not in cfg["exempt_roles"]:
+            cfg["exempt_roles"].append(role.id)
+        await _save(self.bot)
+        await interaction.response.send_message(f"{role.mention} is now exempt.", ephemeral=True)
+
+    @mod_group.command(name="exempt-remove", description="Remove a role voice moderation exemption")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def voice_exempt_remove(self, interaction: discord.Interaction, role: discord.Role):
+        cfg = _settings(self.bot, interaction.guild_id)
+        cfg["exempt_roles"] = [x for x in cfg["exempt_roles"] if x != role.id]
+        await _save(self.bot)
+        await interaction.response.send_message(f"{role.mention} is no longer exempt.", ephemeral=True)
+
+    @music_group.command(name="play", description="Play a YouTube track/playlist or Spotify playlist metadata")
+    @app_commands.describe(query="YouTube URL, Spotify URL, or search terms")
+    async def play(self, interaction: discord.Interaction, query: str):
+        await interaction.response.defer()
+        try:
+            vc = await self._ensure_music_voice(interaction)
+            if query.startswith("https://open.spotify.com/"):
+                tracks = await self._spotify_tracks(query, interaction.user.id)
+            else:
+                tracks = await self._resolve_track(query, interaction.user.id)
+            if not tracks:
+                await interaction.followup.send("I couldn't find playable tracks."); return
+            state = self.music[interaction.guild_id]
+            async with state.lock:
+                room = MAX_QUEUE - len(state.queue) - (1 if state.current else 0)
+                state.queue.extend(tracks[:max(0, room)])
+                state.text_channel_id = interaction.channel_id
+                start = state.current is None
+            await interaction.followup.send(f"Added **{min(len(tracks), max(0, room))}** track(s) to the queue.")
+            if start:
+                await self._start_next(interaction.guild)
+        except Exception as exc:
+            await interaction.followup.send(f"Playback failed: {exc}")
+
+    @music_group.command(name="pause", description="Pause the current song")
+    async def pause(self, interaction: discord.Interaction):
+        vc = interaction.guild.voice_client
+        if not self._can_control(interaction) or not vc or not vc.is_playing():
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        vc.pause(); await interaction.response.send_message("⏸️ Paused.")
+
+    @music_group.command(name="resume", description="Resume playback")
+    async def resume(self, interaction: discord.Interaction):
+        vc = interaction.guild.voice_client
+        if not self._can_control(interaction) or not vc or not vc.is_paused():
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        vc.resume(); await interaction.response.send_message("▶️ Resumed.")
+
+    @music_group.command(name="skip", description="Skip the current song")
+    async def skip(self, interaction: discord.Interaction):
+        vc = interaction.guild.voice_client
+        if not self._can_control(interaction) or not vc:
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        vc.stop(); await interaction.response.send_message("⏭️ Skipped.")
+
+    @music_group.command(name="stop", description="Stop playback and clear the queue")
+    async def stop(self, interaction: discord.Interaction):
+        vc = interaction.guild.voice_client
+        if not self._can_control(interaction):
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        state = self.music[interaction.guild_id]
+        state.queue.clear(); state.current = None
+        if vc: vc.stop()
+        await interaction.response.send_message("⏹️ Playback stopped and queue cleared.")
+
+    @music_group.command(name="queue", description="Show the upcoming music queue")
+    async def queue(self, interaction: discord.Interaction):
+        state = self.music[interaction.guild_id]
+        e = discord.Embed(title="🎵 PVPClub Empire Music Queue", color=0x5865F2)
+        e.description = f"**Now playing:** {state.current.title if state.current else 'Nothing'}"
+        if state.queue:
+            e.add_field(name="Up next", value="\n".join(f"{i}. {t.title[:80]}" for i,t in enumerate(list(state.queue)[:15],1)), inline=False)
+        else:
+            e.add_field(name="Up next", value="Queue is empty.", inline=False)
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
+    @music_group.command(name="nowplaying", description="Show the current track")
+    async def nowplaying(self, interaction: discord.Interaction):
+        state = self.music[interaction.guild_id]
+        if not state.current:
+            await interaction.response.send_message("Nothing is playing.", ephemeral=True); return
+        t = state.current
+        elapsed = max(0, int(time.monotonic()-state.started_at))
+        e = discord.Embed(title="🎵 Now Playing", description=f"[{t.title}]({t.webpage_url})", color=0x5865F2)
+        e.add_field(name="Progress", value=f"{elapsed//60:02}:{elapsed%60:02} / {f'{t.duration//60:02}:{t.duration%60:02}' if t.duration else 'LIVE'}")
+        e.add_field(name="Queue", value=str(len(state.queue)))
+        if t.thumbnail: e.set_thumbnail(url=t.thumbnail)
+        await interaction.response.send_message(embed=e)
+
+    @music_group.command(name="volume", description="Set music volume from 0 to 100")
+    async def volume(self, interaction: discord.Interaction, percent: app_commands.Range[int,0,100]):
+        if not self._can_control(interaction):
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        state = self.music[interaction.guild_id]
+        state.volume = percent / 100
+        vc = interaction.guild.voice_client
+        if vc and isinstance(vc.source, discord.PCMVolumeTransformer):
+            vc.source.volume = state.volume
+        await interaction.response.send_message(f"🔊 Volume set to **{percent}%**.")
+
+    @music_group.command(name="shuffle", description="Shuffle upcoming tracks")
+    async def shuffle(self, interaction: discord.Interaction):
+        if not self._can_control(interaction):
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        state = self.music[interaction.guild_id]
+        items = list(state.queue); random.shuffle(items); state.queue = deque(items)
+        await interaction.response.send_message("🔀 Queue shuffled.")
+
+    @music_group.command(name="loop", description="Set loop mode: off, track, or queue")
+    @app_commands.choices(mode=[
+        app_commands.Choice(name="Off", value="off"),
+        app_commands.Choice(name="Track", value="track"),
+        app_commands.Choice(name="Queue", value="queue"),
+    ])
+    async def loop(self, interaction: discord.Interaction, mode: app_commands.Choice[str]):
+        if not self._can_control(interaction):
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        self.music[interaction.guild_id].loop_mode = mode.value
+        await interaction.response.send_message(f"🔁 Loop mode: **{mode.name}**.")
+
+    @music_group.command(name="clear", description="Clear upcoming tracks")
+    async def clear(self, interaction: discord.Interaction):
+        if not self._can_control(interaction):
+            await interaction.response.send_message("Join my voice channel to control music.", ephemeral=True); return
+        self.music[interaction.guild_id].queue.clear()
+        await interaction.response.send_message("Queue cleared.")
+
+    @music_group.command(name="leave", description="Leave your current voice channel")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def music_leave(self, interaction: discord.Interaction):
+        vc = interaction.guild.voice_client
+        if vc: await vc.disconnect(force=True)
+        await interaction.response.send_message("Left voice.")
+
+    @music_group.command(name="lyrics", description="Lyrics lookup is not configured")
+    async def lyrics(self, interaction: discord.Interaction):
+        await interaction.response.send_message("Lyrics lookup is not enabled yet; no unlicensed lyrics source is configured.", ephemeral=True)
+
+
+async def setup(bot: commands.Bot):
+    cog = VoiceMusicCog(bot)
+    await bot.add_cog(cog)
+    bot.tree.add_command(cog.voice_group)
+    bot.tree.add_command(cog.mod_group)
+    bot.tree.add_command(cog.music_group)
