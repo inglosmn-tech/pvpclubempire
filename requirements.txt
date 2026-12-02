@@ -1,5 +1,9 @@
 # Discord slash commands, interactions and UI views
-discord.py>=2.5.0,<3.0
+discord.py[voice]>=2.5.0,<3.0
+# Voice receive is experimental upstream; pin the tested alpha release.
+discord-ext-voice-recv==0.5.2a179
+# YouTube extraction and search for the music player
+yt-dlp>=2025.1.15
 # Async HTTP client and aiohttp status website
 aiohttp>=3.9.0,<4.0
 
