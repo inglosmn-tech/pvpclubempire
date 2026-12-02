@@ -23,6 +23,8 @@ async def check_registration():
         voice = bot.tree.get_command("voice")
         assert voice is not None
         assert not {command.name for command in voice.commands}.intersection({"setup", "config"}), "Obsolete voice setup/config commands must stay removed"
+        source = (Path(__file__).resolve().parents[1] / "extensions" / "voice_music.py").read_text(encoding="utf-8")
+        assert "app_commands.checks.is_owner" not in source, "Use a supported owner-only application-command check"
     finally:
         await bot.close()
 
