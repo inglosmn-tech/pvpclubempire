@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import discord
 from discord.ext import commands
-from extensions.voice_music import _is_slur
+from extensions.voice_music import _is_slur, SEVERITY_SECONDS, VoiceMusicCog
 
 
 async def check_registration():
@@ -37,6 +37,11 @@ def main():
         assert _is_slur(sample), f"Expected detection: {sample!r}"
     for sample in negatives:
         assert not _is_slur(sample), f"Unexpected false positive: {sample!r}"
+    assert set(SEVERITY_SECONDS) == {"slur"}, "Only slurs may trigger automatic timeouts"
+    classifier = object.__new__(VoiceMusicCog)
+    assert asyncio.run(classifier._classify("you said nigga"))[0] == "slur"
+    assert asyncio.run(classifier._classify("I will hurt you"))[0] is None
+    assert asyncio.run(classifier._classify("there is nudity on screen"))[0] is None
     asyncio.run(check_registration())
     print("Voice moderation and slash-command checks passed.")
 
