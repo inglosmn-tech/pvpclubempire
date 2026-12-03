@@ -292,51 +292,18 @@ class CommunityCog(commands.Cog):
     async def v5(self, ctx: commands.Context):
         """Create or update the practical staff moderation guide in this channel."""
         guide = discord.Embed(
-            title="🛡️ PVPClub Empire • Staff moderation guide",
-            description="A quick reference for handling problems fairly. Start calm, use the lowest action that works, and ask senior staff if unsure. These are guidelines, not an automatic punishment ladder.",
+            title="🛡️ PVPClub Empire • Quick punishment guide",
+            description="Use common sense, check context and past warnings. If unsure, ask senior staff.",
             colour=discord.Colour(0x5865F2),
         )
-        guide.add_field(name="1. 💬 Small issues", value=(
-            "**Examples:** off-topic chat, mild arguing, annoying behaviour.\n"
-            "**Do:** give a friendly reminder first. If it keeps happening, issue a **warning** with a clear reason.\n"
-            "**Use:** /warn and check history with /warnings."
-        ), inline=False)
-        guide.add_field(name="2. ⚠️ Warnings & repeat behaviour", value=(
-            "Keep warnings for clear rule breaks, not tiny honest mistakes. Explain what needs to change.\n"
-            "Rough guide: first issue = reminder/warn; repeated issue = short timeout; continued behaviour = longer timeout. "
-            "Always check /warnings first and consider how recent and serious they are."
-        ), inline=False)
-        guide.add_field(name="3. ⏱️ Timeout lengths", value=(
-            "• Cooling down / repeated chat disruption: **5–10 minutes**\n"
-            "• Keeps going after a warning: **30–60 minutes**\n"
-            "• Repeated disruption or targeted insults: **6–24 hours**\n"
-            "• Serious or repeated harassment: **1–7 days**, with senior staff approval\n\n"
-            "Use /timeout (duration is entered in minutes). Use /untimeout if a timeout was a mistake or the situation is resolved. "
-            "Do not jump to a long timeout for a first minor offence."
-        ), inline=False)
-        guide.add_field(name="4. 🚫 Slurs, hate & harassment", value=(
-            "Do not brush this off as just a joke. Remove the message if needed, save the context, and alert senior staff. "
-            "A deliberate slur or targeted harassment can justify an immediate timeout; repeated or severe cases should be escalated "
-            "for a longer timeout or ban. Threats, stalking or doxxing go straight to admins."
-        ), inline=False)
-        guide.add_field(name="5. 🔨 Kick or ban?", value=(
-            "**Kick:** a serious disruption where removing the person is needed, but a return is reasonable.\n"
-            "**Ban:** severe behaviour, credible threats, ban evasion, or repeated serious offences after previous action. "
-            "The bot ban command is permanent; there is no timed-ban option. Get senior/admin approval unless there is an urgent safety risk."
-        ), inline=False)
-        guide.add_field(name="6. 🧹 Spam, raids & suspicious links", value=(
-            "Delete spam/flooding with /purge where appropriate. Timeout the account if it continues. "
-            "For raids, scam links or many accounts at once, alert admins immediately and do not open suspicious links."
-        ), inline=False)
-        guide.add_field(name="7. 🎫 Tickets & reports", value=(
-            "Listen first, keep the report private, ask for message links/screenshots if useful, and do not promise a punishment. "
-            "Never share private reports outside the staff team. If a staff member is involved, pass it to a different senior/admin."
-        ), inline=False)
-        guide.add_field(name="8. 📝 Before you punish", value=(
-            "1) Check context and previous warnings.  2) Save evidence/message links.  "
-            "3) Pick a proportionate action.  4) Give a short, neutral reason.  5) Log/escalate serious cases.\n"
-            "Never punish because you are annoyed or because someone is your friend/enemy. If unsure, pause and ask."
-        ), inline=False)
+        guide.add_field(name="💬 Minor chat rule break", value="Reminder first. If repeated: **warn** or **5–10 min timeout**.", inline=False)
+        guide.add_field(name="🤬 N-word / racial slur", value="Targeted or deliberate use: **1–24 hour timeout**. Repeated use or hate speech: **1–7 day timeout**. Severe cases: escalate to admins for a ban. Consider context, including quoting/reporting.", inline=False)
+        guide.add_field(name="🔞 NSFW screen share / explicit content", value="Stop the stream immediately. **1–7 day timeout** and alert admins. If intentional, repeated, or involving minors: **escalate immediately for a ban**. Do not save or share explicit material.", inline=False)
+        guide.add_field(name="🖼️ Weird / inappropriate GIF or image", value="Mild inappropriate meme: delete + **warn**. Sexual, graphic or repeated content: **1–24 hour timeout**. Explicit sexual content: **1–7 days** and alert admins.", inline=False)
+        guide.add_field(name="📢 Spam / flood / soundboard abuse", value="Delete it + reminder. Keeps going: **5–30 min timeout**. Raid or mass spam: alert admins; they decide on bans.", inline=False)
+        guide.add_field(name="🎯 Harassment / threats / doxxing", value="Targeted harassment: **1–24 hour timeout**. Repeated harassment: **1–7 days**. Credible threats or sharing private info: **alert admins immediately** for a ban and safety response.", inline=False)
+        guide.add_field(name="🔨 Kick or ban?", value="**Kick:** disruptive behaviour where a fresh start is reasonable. **Ban:** severe harm, threats, doxxing, ban evasion or repeated serious offences. Get admin approval unless urgent.", inline=False)
+        guide.add_field(name="✅ Before acting", value="Check context + /warnings, save message links, give a clear reason, and don't punish jokes/mistakes the same as targeted abuse. Staff should never share explicit content as evidence.", inline=False)
         guide.set_footer(text="PVPClub Empire • Be fair, stay chill, keep the community safe")
 
         # Edit the existing guide in the channel where ?v5 is run.
