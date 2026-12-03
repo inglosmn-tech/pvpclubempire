@@ -31,6 +31,15 @@ try:
 except ImportError:  # Keep the rest of the bot usable if optional voice support is unavailable.
     voice_recv = None
 
+try:
+    import voice_recv_dave
+    voice_recv_dave.install()
+except ImportError:
+    voice_recv_dave = None
+except Exception:
+    voice_recv_dave = None
+    logging.getLogger("pvpclub-empire.voice_music").exception("Could not install DAVE voice receive compatibility")
+
 # discord-ext-voice-recv is experimental. A malformed/DAVE video packet must
 # never be allowed to kill its PacketRouter thread and silently stop moderation.
 if voice_recv is not None:
@@ -360,9 +369,12 @@ class VoiceMusicCog(commands.Cog):
         cfg = _settings(self.bot, guild_id)
         if not cfg.get("moderation"):
             return
-        if not OPENAI_API_KEY:
-            self.api_health.update({"status": "missing_key", "last_error": f"{provider.upper()}_API_KEY is not configured"})
-            log.error("Voice moderation cannot transcribe: OPENAI_API_KEY is missing")
+        provider = "openai" if TRANSCRIPTION_PROVIDER == "openai" else "groq"
+        api_key = OPENAI_API_KEY if provider == "openai" else GROQ_API_KEY
+        if not api_key:
+            required_key = "OPENAI_API_KEY" if provider == "openai" else "GROQ_API_KEY"
+            self.api_health.update({"status": "missing_key", "provider": provider, "last_error": f"{required_key} is not configured"})
+            log.error("Voice moderation cannot transcribe: %s is missing", required_key)
             return
         lock = self.audio_locks.setdefault((guild_id, user_id), asyncio.Lock())
         async with lock:
