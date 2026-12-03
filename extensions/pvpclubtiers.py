@@ -4431,7 +4431,11 @@ class PvPClubTiersCog(commands.Cog):
             queue_is_open = bool(mode_config.get("open", False))
             view = GamemodeTestQueueView(self, mode, is_open=queue_is_open)
             if message:
-                await message.edit(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+                # Avoid PATCHing every queue card on every refresh when nothing changed.
+                current_embed = message.embeds[0].to_dict() if message.embeds else None
+                if current_embed != embed.to_dict():
+                    await message.edit(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+                    await asyncio.sleep(1.1)
             else:
                 message = await channel.send(
                     embed=embed,
