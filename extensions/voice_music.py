@@ -77,8 +77,8 @@ log = logging.getLogger("pvpclub-empire.voice_music")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 TRANSCRIPTION_PROVIDER = os.getenv("VOICE_TRANSCRIPTION_PROVIDER", "groq").strip().lower()
-SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID")
-SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET")
+# Spotify credentials are read at use time, not import time. Render may update
+# environment variables independently of Python module import/reload timing.
 AUDIO_SECONDS = 3
 AUDIO_OVERLAP_SECONDS = 0.5
 AUDIO_SILENCE_FLUSH_SECONDS = 0.8
@@ -246,7 +246,19 @@ class VoiceMusicCog(commands.Cog):
         self.spotify_token: tuple[str, float] | None = None
         self._voice_warning_sent = False
 
+    @staticmethod
+    def _spotify_credentials() -> tuple[str, str]:
+        client_id = os.getenv("SPOTIFY_CLIENT_ID", "").strip()
+        client_secret = os.getenv("SPOTIFY_CLIENT_SECRET", "").strip()
+        return client_id, client_secret
+
     async def cog_load(self):
+        client_id, client_secret = self._spotify_credentials()
+        log.info(
+            "Spotify configuration at startup: client_id=%s, client_secret=%s",
+            "present" if client_id else "MISSING",
+            "present" if client_secret else "MISSING",
+        )
         pool = self._pool()
         if pool is not None:
             await pool.execute("""CREATE TABLE IF NOT EXISTS pvpclub_voice_incidents (
@@ -703,31 +715,75 @@ class VoiceMusicCog(commands.Cog):
             await self._start_next(guild)
 
     async def _spotify_tracks(self, url: str, requester_id: int) -> list[Track]:
-        if not (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET):
-            raise RuntimeError("Spotify playlist support needs SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Render.")
+        client_id, client_secret = self._spotify_credentials()
+        if not client_id or not client_secret:
+            missing = []
+            if not client_id:
+                missing.append("SPOTIFY_CLIENT_ID")
+            if not client_secret:
+                missing.append("SPOTIFY_CLIENT_SECRET")
+            raise RuntimeError(
+                f"Spotify credentials are missing from this running bot: {', '.join(missing)}. "
+                "Add them to the PVPClub Empire Render service and restart the service."
+            )
+
         parsed = urlparse(url)
         parts = parsed.path.strip("/").split("/")
         if len(parts) < 2 or parts[0] not in {"playlist", "album", "track"}:
-            raise RuntimeError("Unsupported Spotify link.")
+            raise RuntimeError("Unsupported Spotify link. Use a Spotify playlist, album, or track URL.")
         kind, item_id = parts[0], parts[1]
         now = time.monotonic()
         if not self.spotify_token or self.spotify_token[1] < now + 30:
-            import base64
-            credentials = base64.b64encode(f"{SPOTIFY_CLIENT_ID}:{SPOTIFY_CLIENT_SECRET}".encode()).decode()
-            async with aiohttp.ClientSession() as session:
-                async with session.post("https://accounts.spotify.com/api/token", data={"grant_type": "client_credentials"}, headers={"Authorization": f"Basic {credentials}"}) as resp:
+            credentials = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+            timeout = aiohttp.ClientTimeout(total=15, connect=5)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    "https://accounts.spotify.com/api/token",
+                    data={"grant_type": "client_credentials"},
+                    headers={"Authorization": f"Basic {credentials}"},
+                ) as resp:
                     if resp.status != 200:
-                        raise RuntimeError("Spotify authentication failed.")
+                        try:
+                            error_data = await resp.json()
+                        except Exception:
+                            error_data = {}
+                        error = str(error_data.get("error_description") or error_data.get("error") or "unknown error")[:240]
+                        if resp.status in {400, 401}:
+                            raise RuntimeError(
+                                f"Spotify rejected the Client ID/Client Secret (HTTP {resp.status}: {error}). "
+                                "Check that both values belong to the same Spotify Developer app and replace any old secret."
+                            )
+                        raise RuntimeError(f"Spotify token request failed (HTTP {resp.status}: {error}).")
                     token_data = await resp.json()
             self.spotify_token = (token_data["access_token"], now + int(token_data.get("expires_in", 3600)))
+            log.info("Spotify authentication successful; access token cached (secret values omitted).")
+
         token = self.spotify_token[0]
         endpoint = "playlists" if kind == "playlist" else "albums" if kind == "album" else "tracks"
         api_url = f"https://api.spotify.com/v1/{endpoint}/{item_id}" + ("/items" if kind == "playlist" else "")
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(total=20, connect=5)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(api_url, headers={"Authorization": f"Bearer {token}"}) as resp:
                 if resp.status != 200:
-                    raise RuntimeError(f"Spotify metadata lookup failed (HTTP {resp.status}).")
+                    try:
+                        error_data = await resp.json()
+                    except Exception:
+                        error_data = {}
+                    error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+                    message = str(error_obj.get("message") or error_obj.get("reason") or "unknown error")[:240]
+                    if resp.status == 401:
+                        self.spotify_token = None
+                        raise RuntimeError("Spotify access token was rejected. Please try /play again.")
+                    if resp.status == 403:
+                        raise RuntimeError(
+                            f"Spotify denied access to this playlist (HTTP 403: {message}). "
+                            "Check playlist availability and your Spotify app's Web API access."
+                        )
+                    if resp.status == 404:
+                        raise RuntimeError("Spotify playlist/album/track not found, or it is not publicly accessible.")
+                    raise RuntimeError(f"Spotify metadata lookup failed (HTTP {resp.status}: {message}).")
                 data = await resp.json()
+
         items = data.get("items", []) if kind == "playlist" else data.get("tracks", {}).get("items", []) if kind == "album" else [{"track": data}]
         results = []
         for item in items[:MAX_PLAYLIST]:
