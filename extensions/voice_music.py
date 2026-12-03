@@ -563,15 +563,12 @@ class VoiceMusicCog(commands.Cog):
             return
         if vc.is_listening():
             return
+        # Start the receive reader even while DAVE is negotiating. The DAVE
+        # compatibility layer handles frames once the session becomes ready;
+        # refusing to listen here can leave the bot permanently deaf.
         session = getattr(getattr(vc, "_connection", None), "dave_session", None)
-        if session is not None:
-            for _ in range(50):
-                if getattr(session, "ready", False):
-                    break
-                await asyncio.sleep(0.1)
-            if not getattr(session, "ready", False):
-                log.warning("DAVE session not ready in guild %s; listener will retry", guild.id)
-                return
+        if session is not None and not getattr(session, "ready", False):
+            log.info("Starting voice reader while DAVE negotiates in guild %s", guild.id)
         try:
             vc.listen(SpeakerSink(self, guild.id, self.bot.loop), after=self._voice_receive_after(guild.id))
             log.info("Voice moderation listener started in guild %s / channel %s", guild.id, vc.channel.id if vc.channel else "unknown")
