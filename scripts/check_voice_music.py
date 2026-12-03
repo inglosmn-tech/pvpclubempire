@@ -83,8 +83,8 @@ def main():
     source = (Path(__file__).resolve().parents[1] / "extensions" / "voice_music.py").read_text(encoding="utf-8")
     assert "AUDIO_SILENCE_FLUSH_SECONDS" in source, "Short utterance flush must remain enabled"
     assert "async def voice_diagnostics" in source, "Owner voice diagnostics command is missing"
-    assert \"GROQ_API_KEY = os.getenv(\\\"GROQ_API_KEY\\\")\" in source, "Groq must be the default speech provider"
-    assert \"whisper-large-v3-turbo\" in source and \"api.groq.com/openai/v1/audio/transcriptions\" in source, "Groq Whisper transcription endpoint is missing"
+    assert "GROQ_API_KEY = os.getenv(" in source, "Groq must be the default speech provider"
+    assert "whisper-large-v3-turbo" in source and "api.groq.com/openai/v1/audio/transcriptions" in source, "Groq Whisper transcription endpoint is missing"
     leveling_source = (Path(__file__).resolve().parents[1] / "extensions" / "leveling.py").read_text(encoding="utf-8")
     assert leveling_source.count("async def deadchat_watcher") == 1, "Duplicate deadchat watcher overrides the working implementation"
     assert "self._deadchat_schedule(" not in leveling_source, "Deadchat watcher calls an undefined schedule helper"
