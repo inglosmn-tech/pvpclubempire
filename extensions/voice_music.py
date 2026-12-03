@@ -62,7 +62,9 @@ except ImportError:
     yt_dlp = None
 
 log = logging.getLogger("pvpclub-empire.voice_music")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+TRANSCRIPTION_PROVIDER = os.getenv("VOICE_TRANSCRIPTION_PROVIDER", "groq").strip().lower()
 SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID")
 SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET")
 AUDIO_SECONDS = 3
@@ -241,9 +243,14 @@ class VoiceMusicCog(commands.Cog):
                 log.warning("Could not send voice moderation log in guild %s", guild.id)
 
     async def _transcribe(self, pcm: bytes, language: str = "en") -> str | None:
-        if not OPENAI_API_KEY:
-            self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
-            raise RuntimeError("OPENAI_API_KEY is not configured")
+        provider = "openai" if TRANSCRIPTION_PROVIDER == "openai" else "groq"
+        if provider == "openai":
+            api_key, endpoint, model = OPENAI_API_KEY, "https://api.openai.com/v1/audio/transcriptions", "whisper-1"
+        else:
+            api_key, endpoint, model = GROQ_API_KEY, "https://api.groq.com/openai/v1/audio/transcriptions", "whisper-large-v3-turbo"
+        if not api_key:
+            self.api_health.update({"status": "missing_key", "provider": provider, "last_error": f"{provider.upper()} API key is not configured"})
+            raise RuntimeError(f"{provider.upper()} API key is not configured; set {'OPENAI_API_KEY' if provider == 'openai' else 'GROQ_API_KEY'} in Render")
         if not pcm or len(pcm) < int(PCM_RATE * PCM_CHANNELS * PCM_WIDTH * 0.1):
             log.debug("Skipped an audio segment shorter than 100 ms")
             return None
@@ -254,21 +261,21 @@ class VoiceMusicCog(commands.Cog):
             out.setframerate(PCM_RATE)
             out.writeframes(pcm)
         timeout = aiohttp.ClientTimeout(total=25, connect=8, sock_read=20)
-        headers = {"Authorization": f"Bearer {OPENAI_API_KEY}"}
+        headers = {"Authorization": f"Bearer {api_key}"}
         last_error = None
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for attempt in range(3):
                 form = aiohttp.FormData()
                 form.add_field("file", wav.getvalue(), filename="voice.wav", content_type="audio/wav")
-                form.add_field("model", "whisper-1")
+                form.add_field("model", model)
                 form.add_field("language", language[:12] or "en")
                 form.add_field("prompt", "Transcribe speech verbatim. Do not censor or omit profanity, slurs, or offensive words. Write the exact words spoken.")
                 try:
-                    async with session.post("https://api.openai.com/v1/audio/transcriptions", data=form, headers=headers) as response:
+                    async with session.post(endpoint, data=form, headers=headers) as response:
                         if response.status == 200:
                             data = await response.json()
                             transcript = str(data.get("text", "")).strip() or None
-                            self.api_health.update({"status": "working", "last_success_at": discord.utils.utcnow().isoformat(), "last_error": None, "quota_exceeded": False})
+                            self.api_health.update({"status": "working", "provider": provider, "last_success_at": discord.utils.utcnow().isoformat(), "last_error": None, "quota_exceeded": False})
                             return transcript
                         try:
                             payload = await response.json()
@@ -280,14 +287,7 @@ class VoiceMusicCog(commands.Cog):
                         message = str(error.get("message") or "")[:240]
                         quota = response.status == 429 and (error_code in {"insufficient_quota", "billing_hard_limit_reached"} or error_type == "insufficient_quota")
                         detail = f"HTTP {response.status} · {error_type}/{error_code}" + (f" · {message}" if message else "")
-                        self.api_health.update({
-                            "status": "quota_exceeded" if quota else "error",
-                            "last_error": detail,
-                            "last_error_at": discord.utils.utcnow().isoformat(),
-                            "quota_exceeded": quota,
-                        })
-                        # Retry rate limits and transient server errors, but never
-                        # retry billing/authentication/invalid-request failures.
+                        self.api_health.update({"status": "quota_exceeded" if quota else "error", "provider": provider, "last_error": detail, "last_error_at": discord.utils.utcnow().isoformat(), "quota_exceeded": quota})
                         retryable = (response.status >= 500) or (response.status == 429 and not quota and error_code in {"rate_limit_exceeded", "unknown"})
                         if retryable and attempt < 2:
                             retry_after = response.headers.get("Retry-After")
@@ -295,20 +295,20 @@ class VoiceMusicCog(commands.Cog):
                                 delay = min(5.0, max(0.5, float(retry_after))) if retry_after else 1.0 * (attempt + 1)
                             except ValueError:
                                 delay = 1.0 * (attempt + 1)
-                            log.warning("Voice transcription temporary API failure (%s); retrying in %.1fs", detail, delay)
+                            log.warning("%s voice transcription temporary API failure (%s); retrying in %.1fs", provider, detail, delay)
                             await asyncio.sleep(delay)
                             continue
-                        log.error("Voice transcription API failed: %s", detail)
-                        raise RuntimeError(f"OpenAI transcription failed: {detail}")
+                        log.error("%s voice transcription API failed: %s", provider, detail)
+                        raise RuntimeError(f"{provider.title()} transcription failed: {detail}")
                 except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                     last_error = f"{type(exc).__name__}: {str(exc)[:180]}"
-                    self.api_health.update({"status": "network_error", "last_error": last_error, "last_error_at": discord.utils.utcnow().isoformat(), "quota_exceeded": False})
+                    self.api_health.update({"status": "network_error", "provider": provider, "last_error": last_error, "last_error_at": discord.utils.utcnow().isoformat(), "quota_exceeded": False})
                     if attempt < 2:
                         await asyncio.sleep(0.75 * (attempt + 1))
                         continue
-                    log.exception("Voice transcription network request failed after retries")
+                    log.exception("%s voice transcription network request failed after retries", provider)
                     raise RuntimeError(last_error) from exc
-        raise RuntimeError(last_error or "OpenAI transcription failed without a response")
+        raise RuntimeError(last_error or f"{provider.title()} transcription failed without a response")
 
     async def _classify(self, text: str) -> tuple[str | None, float]:
         # Automatic timeouts are deliberately limited to configured N-word
@@ -361,7 +361,7 @@ class VoiceMusicCog(commands.Cog):
         if not cfg.get("moderation"):
             return
         if not OPENAI_API_KEY:
-            self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
+            self.api_health.update({"status": "missing_key", "last_error": f"{provider.upper()}_API_KEY is not configured"})
             log.error("Voice moderation cannot transcribe: OPENAI_API_KEY is missing")
             return
         lock = self.audio_locks.setdefault((guild_id, user_id), asyncio.Lock())
@@ -544,9 +544,10 @@ class VoiceMusicCog(commands.Cog):
         vc = guild.voice_client
         if not (voice_recv and cfg.get("moderation") and vc and vc.is_connected()):
             return
-        if not OPENAI_API_KEY:
-            self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
-            log.error("Voice receive is connected but transcription is disabled: OPENAI_API_KEY is missing")
+        if not (GROQ_API_KEY if TRANSCRIPTION_PROVIDER != "openai" else OPENAI_API_KEY):
+            required_key = "GROQ_API_KEY" if TRANSCRIPTION_PROVIDER != "openai" else "OPENAI_API_KEY"
+            self.api_health.update({"status": "missing_key", "last_error": f"{required_key} is not configured"})
+            log.error("Voice receive is connected but transcription is disabled: %s is missing", required_key)
             return
         if vc.is_listening():
             return
@@ -751,10 +752,11 @@ class VoiceMusicCog(commands.Cog):
         connected = bool(vc and vc.is_connected())
         listening = bool(connected and getattr(vc, "is_listening", lambda: False)())
         receive_installed = voice_recv is not None
-        key_present = bool(OPENAI_API_KEY)
+        provider = "openai" if TRANSCRIPTION_PROVIDER == "openai" else "groq"
+        key_present = bool(OPENAI_API_KEY if provider == "openai" else GROQ_API_KEY)
         api_test = "NOT TESTED"
         if not key_present:
-            api_test = "MISSING OPENAI_API_KEY"
+            api_test = f"MISSING {provider.upper()}_API_KEY"
             self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
         else:
             try:
@@ -775,7 +777,7 @@ class VoiceMusicCog(commands.Cog):
         embed.add_field(name="Audio packets", value=str(stats["audio_packets"]), inline=True)
         embed.add_field(name="Audio segments", value=str(stats["segments"]), inline=True)
         embed.add_field(name="Successful transcriptions", value=str(stats["transcriptions"]), inline=True)
-        embed.add_field(name="OpenAI diagnostic", value=api_test[:1024], inline=False)
+        embed.add_field(name=f"{provider.title()} diagnostic", value=api_test[:1024], inline=False)
         embed.add_field(name="API status", value=str(api_status).upper(), inline=True)
         embed.add_field(name="Quota", value="EXCEEDED" if self.api_health.get("quota_exceeded") else "NOT REPORTED AS EXCEEDED" if api_test == "REQUEST ACCEPTED" else "UNKNOWN", inline=True)
         embed.add_field(name="API errors", value=str(stats["api_errors"]), inline=True)
@@ -784,7 +786,7 @@ class VoiceMusicCog(commands.Cog):
         embed.add_field(name="Last API error", value=str(self.api_health.get("last_error") or "None")[:1000], inline=False)
         embed.add_field(name="Moderate Members", value="OK" if permissions_ok else "MISSING", inline=True)
         embed.add_field(name="Role hierarchy", value="CHECKED" if hierarchy_ok else "CHECK REQUIRED", inline=True)
-        embed.set_footer(text="The diagnostic sends one second of silence to verify the transcription API. No member audio is used.")
+        embed.set_footer(text="The diagnostic sends one second of silence to verify the selected transcription API. No member audio is used.")
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @voice_group.command(name="blacklist-channel", description="Exclude a voice channel from automatic joining")
