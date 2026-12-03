@@ -285,6 +285,91 @@ class CommunityCog(commands.Cog):
             log.exception("?staffguide setup failed", exc_info=error)
             await ctx.reply("I couldn't finish the staff guide setup. Check the bot logs for details.", mention_author=False)
 
+    @commands.command(name="v5")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    @commands.bot_has_guild_permissions(view_channel=True, send_messages=True, embed_links=True, read_message_history=True)
+    async def v5(self, ctx: commands.Context):
+        """Create or update the practical staff moderation guide in this channel."""
+        guide = discord.Embed(
+            title="🛡️ PVPClub Empire • Staff moderation guide",
+            description="A quick reference for handling problems fairly. Start calm, use the lowest action that works, and ask senior staff if unsure. These are guidelines, not an automatic punishment ladder.",
+            colour=discord.Colour(0x5865F2),
+        )
+        guide.add_field(name="1. 💬 Small issues", value=(
+            "**Examples:** off-topic chat, mild arguing, annoying behaviour.\n"
+            "**Do:** give a friendly reminder first. If it keeps happening, issue a **warning** with a clear reason.\n"
+            "**Use:** /warn and check history with /warnings."
+        ), inline=False)
+        guide.add_field(name="2. ⚠️ Warnings & repeat behaviour", value=(
+            "Keep warnings for clear rule breaks, not tiny honest mistakes. Explain what needs to change.\n"
+            "Rough guide: first issue = reminder/warn; repeated issue = short timeout; continued behaviour = longer timeout. "
+            "Always check /warnings first and consider how recent and serious they are."
+        ), inline=False)
+        guide.add_field(name="3. ⏱️ Timeout lengths", value=(
+            "• Cooling down / repeated chat disruption: **5–10 minutes**\n"
+            "• Keeps going after a warning: **30–60 minutes**\n"
+            "• Repeated disruption or targeted insults: **6–24 hours**\n"
+            "• Serious or repeated harassment: **1–7 days**, with senior staff approval\n\n"
+            "Use /timeout (duration is entered in minutes). Use /untimeout if a timeout was a mistake or the situation is resolved. "
+            "Do not jump to a long timeout for a first minor offence."
+        ), inline=False)
+        guide.add_field(name="4. 🚫 Slurs, hate & harassment", value=(
+            "Do not brush this off as just a joke. Remove the message if needed, save the context, and alert senior staff. "
+            "A deliberate slur or targeted harassment can justify an immediate timeout; repeated or severe cases should be escalated "
+            "for a longer timeout or ban. Threats, stalking or doxxing go straight to admins."
+        ), inline=False)
+        guide.add_field(name="5. 🔨 Kick or ban?", value=(
+            "**Kick:** a serious disruption where removing the person is needed, but a return is reasonable.\n"
+            "**Ban:** severe behaviour, credible threats, ban evasion, or repeated serious offences after previous action. "
+            "The bot ban command is permanent; there is no timed-ban option. Get senior/admin approval unless there is an urgent safety risk."
+        ), inline=False)
+        guide.add_field(name="6. 🧹 Spam, raids & suspicious links", value=(
+            "Delete spam/flooding with /purge where appropriate. Timeout the account if it continues. "
+            "For raids, scam links or many accounts at once, alert admins immediately and do not open suspicious links."
+        ), inline=False)
+        guide.add_field(name="7. 🎫 Tickets & reports", value=(
+            "Listen first, keep the report private, ask for message links/screenshots if useful, and do not promise a punishment. "
+            "Never share private reports outside the staff team. If a staff member is involved, pass it to a different senior/admin."
+        ), inline=False)
+        guide.add_field(name="8. 📝 Before you punish", value=(
+            "1) Check context and previous warnings.  2) Save evidence/message links.  "
+            "3) Pick a proportionate action.  4) Give a short, neutral reason.  5) Log/escalate serious cases.\n"
+            "Never punish because you are annoyed or because someone is your friend/enemy. If unsure, pause and ask."
+        ), inline=False)
+        guide.set_footer(text="PVPClub Empire • Be fair, stay chill, keep the community safe")
+
+        # Edit the existing guide in the channel where ?v5 is run.
+        try:
+            existing = None
+            async for message in ctx.channel.history(limit=100):
+                if message.author.id != self.bot.user.id or not message.embeds:
+                    continue
+                title = message.embeds[0].title or ""
+                if title in {"🛡️ PVPClub Empire • Staff quick guide", "🛡️ PVPClub Empire • Staff moderation guide"}:
+                    existing = message
+                    break
+            if existing:
+                await existing.edit(embed=guide, view=None, allowed_mentions=discord.AllowedMentions.none())
+                await ctx.message.add_reaction("✅")
+            else:
+                await ctx.send(embed=guide, allowed_mentions=discord.AllowedMentions.none())
+                await ctx.message.add_reaction("✅")
+        except discord.Forbidden:
+            await ctx.reply("I need View Channel, Read Message History, Send Messages and Embed Links to update the guide here.", mention_author=False)
+        except discord.HTTPException:
+            log.exception("?v5 staff guide update failed in guild %s", ctx.guild.id)
+            await ctx.reply("I could not update the staff guide. Check the bot logs and channel permissions.", mention_author=False)
+
+    @v5.error
+    async def v5_error(self, ctx: commands.Context, error: commands.CommandError):
+        if isinstance(error, commands.MissingPermissions):
+            await ctx.reply("You need Manage Server to update the staff moderation guide.", mention_author=False)
+        elif isinstance(error, commands.BotMissingPermissions):
+            await ctx.reply("I need View Channel, Read Message History, Send Messages and Embed Links here.", mention_author=False)
+        else:
+            log.exception("?v5 failed", exc_info=error)
+            await ctx.reply("I could not update the staff guide. Check the Render logs for details.", mention_author=False)
     async def cog_load(self):
         # Re-register persistent suggestion review buttons after bot restarts.
         self.bot.add_view(SuggestionReviewView())
