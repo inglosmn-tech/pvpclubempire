@@ -454,8 +454,11 @@ class VoiceMusicCog(commands.Cog):
             for channel in guild.voice_channels:
                 if channel.id in cfg.get("excluded_channels", []) or (channel.category_id in cfg.get("excluded_categories", [])):
                     continue
-                everyone_perms = channel.permissions_for(guild.default_role)
-                if not everyone_perms.view_channel or not everyone_perms.connect:
+                bot_member = guild.me
+                if bot_member is None:
+                    continue
+                bot_perms = channel.permissions_for(bot_member)
+                if not bot_perms.view_channel or not bot_perms.connect:
                     continue
                 if guild.afk_channel and channel.id == guild.afk_channel.id:
                     continue
@@ -479,13 +482,8 @@ class VoiceMusicCog(commands.Cog):
                 best_count = len([m for m in best.members if not m.bot])
                 if best_count < current_count + 1:
                     continue
-                candidate = self.switch_candidates.get(guild.id)
-                if not candidate or candidate[0] != best.id:
-                    self.switch_candidates[guild.id] = (best.id, time.monotonic())
-                    continue
-                if time.monotonic() - candidate[1] < int(cfg.get("switch_after", 30)):
-                    continue
                 try:
+                    # Always follow the currently busiest eligible human voice channel.
                     # Moving preserves the active voice client and music playback.
                     await current.move_to(best)
                     await guild.change_voice_state(channel=best, self_deaf=False, self_mute=False)
