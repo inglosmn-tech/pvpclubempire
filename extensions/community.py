@@ -337,6 +337,34 @@ class CommunityCog(commands.Cog):
         else:
             log.exception("?v5 failed", exc_info=error)
             await ctx.reply("I could not update the staff guide. Check the Render logs for details.", mention_author=False)
+    @commands.command(name="v6")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    async def v6(self, ctx: commands.Context):
+        """Announce the server's tier ranking system."""
+        announcement = discord.Embed(
+            title="🏆 PVPClub Empire has its own tier ranking!",
+            description=(
+                "We're now using **PVPClub Empire's tier system** for our player rankings.\n\n"
+                "**HT1 is the highest tier** and **LT5 is the lowest**. "
+                "The order is:\n"
+                "**HT1 → LT1 → HT2 → LT2 → HT3 → LT3 → HT4 → LT4 → HT5 → LT5**\n\n"
+                "Your rank is based on your performance in our supported gamemodes. "
+                "Good luck, and keep grinding!"
+            ),
+            colour=discord.Colour(0xF1C40F),
+        )
+        announcement.set_footer(text="PVPClub Empire • EU • mcpvp.club")
+        await ctx.send(embed=announcement, allowed_mentions=discord.AllowedMentions.none())
+
+    @v6.error
+    async def v6_error(self, ctx: commands.Context, error: commands.CommandError):
+        if isinstance(error, commands.MissingPermissions):
+            await ctx.reply("You need Manage Server to post the tier announcement.", mention_author=False)
+        else:
+            log.exception("?v6 announcement failed", exc_info=error)
+            await ctx.reply("I couldn't post the tier announcement. Check the bot logs.", mention_author=False)
+
     async def cog_load(self):
         # Re-register persistent suggestion review buttons after bot restarts.
         self.bot.add_view(SuggestionReviewView())
