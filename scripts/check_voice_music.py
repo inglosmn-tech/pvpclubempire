@@ -73,6 +73,9 @@ def main():
     source = (Path(__file__).resolve().parents[1] / "extensions" / "voice_music.py").read_text(encoding="utf-8")
     assert "guild.afk_channel and channel.id == guild.afk_channel.id" in source
     assert "guild.afk_channel_id" not in source, "Invalid discord.py AFK channel attribute would stop auto-join"
+    assert "bot_perms = channel.permissions_for(bot_member)" in source, "Auto-join must use the bot's effective channel permissions"
+    assert "everyone_perms = channel.permissions_for(guild.default_role)" not in source, "Private temp VCs must not be excluded just because @everyone is denied"
+    assert "Always follow the currently busiest eligible human voice channel" in source, "Auto-join must follow the busiest channel without an extra switch delay"
     classifier = object.__new__(VoiceMusicCog)
     assert asyncio.run(classifier._classify("you said nigga"))[0] == "slur"
     assert asyncio.run(classifier._classify("I will hurt you"))[0] is None
