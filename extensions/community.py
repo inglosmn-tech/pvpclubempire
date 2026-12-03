@@ -253,7 +253,16 @@ class CommunityCog(commands.Cog):
         )
         guide.set_footer(text="PVPClub Empire • Staff only")
         try:
-            await channel.send(embed=guide, allowed_mentions=discord.AllowedMentions.none())
+            guide_message = None
+            async for message in channel.history(limit=30):
+                if message.author.id == self.bot.user.id and message.embeds:
+                    if message.embeds[0].title == "🛡️ PVPClub Empire • Staff quick guide":
+                        guide_message = message
+                        break
+            if guide_message:
+                await guide_message.edit(embed=guide, view=None, allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await channel.send(embed=guide, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             log.exception("Could not post staff guide in guild %s", guild.id)
             await ctx.reply(f"{role.mention} is ready and {channel.mention} exists, but I couldn't post the guide. Check Send Messages and Embed Links.", mention_author=False)
