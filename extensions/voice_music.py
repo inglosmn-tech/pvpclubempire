@@ -6,6 +6,7 @@ are available. Audio is buffered briefly per speaker and discarded.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import logging
@@ -13,8 +14,10 @@ import os
 import random
 import re
 import shutil
+import tempfile
 import time
 import wave
+from contextlib import contextmanager
 from datetime import timedelta
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -91,6 +94,43 @@ SLUR_PATTERNS = (
     re.compile(r"(?<![a-z0-9])n[\s-]*word(?![a-z0-9])", re.I),
 )
 SEVERITY_SECONDS = {"slur": 15 * 60}
+
+
+@contextmanager
+def _youtube_cookie_file():
+    """Expose Render-provided Netscape cookies to yt-dlp via a short-lived file.
+
+    Set YOUTUBE_COOKIES_BASE64 to the base64-encoded contents of a Netscape
+    cookies.txt export. YOUTUBE_COOKIES is also accepted for raw text.
+    The temporary file is removed immediately after each extraction.
+    """
+    encoded = os.getenv("YOUTUBE_COOKIES_BASE64", "").strip()
+    raw = os.getenv("YOUTUBE_COOKIES", "").strip()
+    if encoded:
+        try:
+            cookie_text = base64.b64decode(encoded, validate=True).decode("utf-8")
+        except Exception as exc:
+            raise RuntimeError("YOUTUBE_COOKIES_BASE64 is invalid; provide base64-encoded Netscape cookies.txt content.") from exc
+    else:
+        cookie_text = raw
+    if not cookie_text:
+        yield None
+        return
+    if "Netscape" not in cookie_text[:200] and not cookie_text.lstrip().startswith("# HTTP Cookie File"):
+        raise RuntimeError("YouTube cookies must be exported in Netscape cookies.txt format.")
+    path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".txt", prefix="pvpclub-youtube-", delete=False) as handle:
+            handle.write(cookie_text)
+            handle.flush()
+            path = handle.name
+        yield path
+    finally:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                log.warning("Could not remove temporary YouTube cookies file")
 
 
 def _settings(bot: commands.Bot, guild_id: int) -> dict[str, Any]:
@@ -578,11 +618,22 @@ class VoiceMusicCog(commands.Cog):
     async def _resolve_track(self, query: str, requester_id: int) -> list[Track]:
         if yt_dlp is None:
             raise RuntimeError("yt-dlp is not installed.")
-        options = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "playlistend": MAX_PLAYLIST, "default_search": "ytsearch1", "noplaylist": False}
         def extract():
-            with yt_dlp.YoutubeDL(options) as ydl:
-                return ydl.extract_info(query, download=False)
-        info = await asyncio.to_thread(extract)
+            with _youtube_cookie_file() as cookie_file:
+                options = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "playlistend": MAX_PLAYLIST, "default_search": "ytsearch1", "noplaylist": False}
+                if cookie_file:
+                    options["cookiefile"] = cookie_file
+                with yt_dlp.YoutubeDL(options) as ydl:
+                    return ydl.extract_info(query, download=False)
+        try:
+            info = await asyncio.to_thread(extract)
+        except Exception as exc:
+            message = str(exc)
+            if "Sign in to confirm" in message or "not a bot" in message.lower():
+                if not (os.getenv("YOUTUBE_COOKIES_BASE64") or os.getenv("YOUTUBE_COOKIES")):
+                    raise RuntimeError("YouTube blocked this server. Add YOUTUBE_COOKIES_BASE64 in Render using a Netscape-format cookies.txt export (base64-encoded), then redeploy. Never paste cookies into Discord or GitHub.") from exc
+                raise RuntimeError("YouTube still rejected the configured cookies. Export a fresh Netscape cookies.txt file and update YOUTUBE_COOKIES_BASE64 in Render.") from exc
+            raise
         entries = info.get("entries") if isinstance(info, dict) else None
         if entries is not None:
             tracks = []
@@ -603,9 +654,19 @@ class VoiceMusicCog(commands.Cog):
 
     async def _refresh_stream(self, track: Track) -> str:
         def extract():
-            with yt_dlp.YoutubeDL({"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noplaylist": True}) as ydl:
-                return ydl.extract_info(track.webpage_url, download=False)
-        info = await asyncio.to_thread(extract)
+            with _youtube_cookie_file() as cookie_file:
+                options = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noplaylist": True}
+                if cookie_file:
+                    options["cookiefile"] = cookie_file
+                with yt_dlp.YoutubeDL(options) as ydl:
+                    return ydl.extract_info(track.webpage_url, download=False)
+        try:
+            info = await asyncio.to_thread(extract)
+        except Exception as exc:
+            message = str(exc)
+            if "Sign in to confirm" in message or "not a bot" in message.lower():
+                raise RuntimeError("YouTube rejected the request during playback. Refresh the Netscape cookies.txt export and update YOUTUBE_COOKIES_BASE64 in Render.") from exc
+            raise
         return str(info.get("url") or track.webpage_url)
 
     async def _start_next(self, guild: discord.Guild):
