@@ -530,6 +530,23 @@ class VoiceMusicCog(commands.Cog):
                 if humans:
                     candidates.append((len(humans), channel))
             if not candidates:
+                # Do not keep the bot sitting in an empty voice channel.
+                current = guild.voice_client
+                if current and current.is_connected():
+                    state = self.music[guild.id]
+                    state.queue.clear()
+                    state.current = None
+                    state.started_at = 0
+                    if state.idle_task:
+                        state.idle_task.cancel()
+                        state.idle_task = None
+                    try:
+                        if current.is_playing() or current.is_paused():
+                            current.stop()
+                        await current.disconnect(force=True)
+                        log.info("Left voice channel in guild %s because no eligible human members remain", guild.id)
+                    except (discord.HTTPException, asyncio.TimeoutError):
+                        log.exception("Could not leave empty voice channel in guild %s", guild.id)
                 continue
             candidates.sort(key=lambda x: x[0], reverse=True)
             best = candidates[0][1]
@@ -582,7 +599,18 @@ class VoiceMusicCog(commands.Cog):
             if vc.channel.id != channel.id:
                 await vc.move_to(channel)
         else:
-            vc = await channel.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False, self_mute=False)
+            try:
+                vc = await channel.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False, self_mute=False)
+            except discord.ClientException as exc:
+                # auto_voice and /play can attempt to connect in the same interval.
+                # Reuse the connection if the other task won the race.
+                existing = guild.voice_client
+                if existing and existing.is_connected():
+                    vc = existing
+                    if vc.channel.id != channel.id:
+                        await vc.move_to(channel)
+                else:
+                    raise exc
         await guild.change_voice_state(channel=channel, self_deaf=False, self_mute=False)
         await self._ensure_listener(guild)
         return vc
@@ -770,7 +798,17 @@ class VoiceMusicCog(commands.Cog):
                     except Exception:
                         error_data = {}
                     error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
-                    message = str(error_obj.get("message") or error_obj.get("reason") or "unknown error")[:240]
+                    # Spotify error formats vary; retain the useful response body
+                    # in the user-facing diagnostic, but never include credentials.
+                    message = str(
+                        error_obj.get("message")
+                        or error_obj.get("reason")
+                        or error_data.get("message")
+                        or error_data.get("error_description")
+                        or error_data
+                        or "unknown error"
+                    )[:400]
+                    log.warning("Spotify metadata API returned HTTP %s: %s", resp.status, message)
                     if resp.status == 401:
                         self.spotify_token = None
                         raise RuntimeError("Spotify access token was rejected. Please try /play again.")
