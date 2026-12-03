@@ -733,7 +733,9 @@ class VoiceMusicCog(commands.Cog):
         e = discord.Embed(title="PVPClub Empire • Voice Security", color=0x57D69A if vc else 0xF1C40F)
         e.add_field(name="Connection", value=vc.channel.mention if vc and vc.channel else "Disconnected", inline=True)
         e.add_field(name="Listening", value="Active" if vc and getattr(vc, "is_listening", lambda: False)() else "Inactive", inline=True)
-        e.add_field(name="Speech service", value="Ready" if OPENAI_API_KEY else "MISSING OPENAI_API_KEY", inline=True)
+        speech_key_present = bool(GROQ_API_KEY if TRANSCRIPTION_PROVIDER != "openai" else OPENAI_API_KEY)
+        speech_provider = "OpenAI" if TRANSCRIPTION_PROVIDER == "openai" else "Groq"
+        e.add_field(name="Speech service", value=f"{speech_provider} ready" if speech_key_present else f"MISSING {speech_provider.upper()}_API_KEY", inline=True)
         e.add_field(name="Receive support", value="Installed" if voice_recv else "MISSING voice-recv dependency", inline=True)
         e.add_field(name="Moderation", value="Enabled" if cfg.get("moderation") else "Disabled", inline=True)
         e.add_field(name="Segments", value=str(stats["segments"]), inline=True)
@@ -757,7 +759,7 @@ class VoiceMusicCog(commands.Cog):
         api_test = "NOT TESTED"
         if not key_present:
             api_test = f"MISSING {provider.upper()}_API_KEY"
-            self.api_health.update({"status": "missing_key", "last_error": "OPENAI_API_KEY is not configured"})
+            self.api_health.update({"status": "missing_key", "last_error": f"{provider.upper()}_API_KEY is not configured"})
         else:
             try:
                 # A one-second silent WAV verifies authentication, endpoint/model
