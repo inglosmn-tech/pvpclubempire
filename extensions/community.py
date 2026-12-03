@@ -99,6 +99,183 @@ class CommunityCog(commands.Cog):
         self.bot = bot
         self.meow_response_last: dict[int, float] = {}
 
+    @commands.group(name="staffguide", invoke_without_command=True)
+    @commands.guild_only()
+    async def staffguide(self, ctx: commands.Context):
+        await ctx.reply("Use `?staffguide setup` to create or refresh the private staff guide.", mention_author=False)
+
+    @staffguide.command(name="setup")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    @commands.bot_has_guild_permissions(manage_roles=True, manage_channels=True, send_messages=True, embed_links=True)
+    async def staffguide_setup(self, ctx: commands.Context):
+        """Create the Senior Helper role and a private, readable staff guide."""
+        guild = ctx.guild
+        if guild is None or guild.me is None:
+            return
+
+        # Helpers can handle everyday chat moderation, but cannot manage staff,
+        # channels, bans, or server-wide settings.
+        senior_helper_permissions = discord.Permissions(
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
+            embed_links=True,
+            attach_files=True,
+            manage_messages=True,
+            moderate_members=True,
+            manage_nicknames=True,
+            add_reactions=True,
+            use_external_emojis=True,
+        )
+        role = discord.utils.get(guild.roles, name="Senior Helper")
+        try:
+            if role is None:
+                role = await guild.create_role(
+                    name="Senior Helper",
+                    colour=discord.Colour(0x5865F2),
+                    hoist=False,
+                    mentionable=False,
+                    permissions=senior_helper_permissions,
+                    reason=f"Staff guide setup by {ctx.author} ({ctx.author.id})",
+                )
+            else:
+                if role >= guild.me.top_role:
+                    await ctx.reply(
+                        "I found the Senior Helper role, but it's above my highest role. Move my bot role above it and run this again.",
+                        mention_author=False,
+                    )
+                    return
+                await role.edit(
+                    colour=discord.Colour(0x5865F2),
+                    permissions=senior_helper_permissions,
+                    reason=f"Refresh Senior Helper permissions via staff guide setup by {ctx.author}",
+                )
+        except discord.Forbidden:
+            await ctx.reply("I can't create or update Senior Helper. Give me Manage Roles and move my bot role above it.", mention_author=False)
+            return
+        except discord.HTTPException:
+            log.exception("Could not create/update Senior Helper in guild %s", guild.id)
+            await ctx.reply("Discord couldn't create the Senior Helper role. Try again in a moment.", mention_author=False)
+            return
+
+        # Grant access only to established staff roles and Senior Helper.
+        staff_roles = [
+            candidate for candidate in guild.roles
+            if candidate != role and (
+                candidate.permissions.administrator
+                or candidate.permissions.manage_guild
+                or candidate.permissions.manage_channels
+                or candidate.permissions.manage_messages
+                or candidate.permissions.moderate_members
+                or candidate.permissions.kick_members
+                or candidate.permissions.ban_members
+            )
+        ]
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            role: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True,
+                embed_links=True, add_reactions=True,
+            ),
+        }
+        for staff_role in staff_roles:
+            overwrites[staff_role] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True,
+                embed_links=True, add_reactions=True,
+            )
+
+        channel = discord.utils.get(guild.text_channels, name="staff-guide")
+        try:
+            if channel is None:
+                channel = await guild.create_text_channel(
+                    "staff-guide",
+                    overwrites=overwrites,
+                    topic="Private staff quick guide • PVPClub Empire",
+                    reason=f"Staff guide setup by {ctx.author} ({ctx.author.id})",
+                )
+            else:
+                await channel.edit(
+                    overwrites=overwrites,
+                    topic="Private staff quick guide • PVPClub Empire",
+                    reason=f"Refresh staff guide access by {ctx.author}",
+                )
+        except discord.Forbidden:
+            await ctx.reply("The Senior Helper role is ready, but I couldn't create/update #staff-guide. Check Manage Channels.", mention_author=False)
+            return
+        except discord.HTTPException:
+            log.exception("Could not create staff guide channel in guild %s", guild.id)
+            await ctx.reply("Discord couldn't create or update #staff-guide. Try again in a moment.", mention_author=False)
+            return
+
+        guide = discord.Embed(
+            title="🛡️ PVPClub Empire • Staff quick guide",
+            description=(
+                "Keep the server fun, welcoming and fair. You're here to help people — "
+                "not to act like a boss. Be chill, be consistent, and ask another staff member if unsure."
+            ),
+            colour=discord.Colour(0x5865F2),
+        )
+        guide.add_field(
+            name="👋 Everyday questions",
+            value="Be friendly and point people to the right channel or info. If you don't know, say so and ask in staff chat. Don't guess.",
+            inline=False,
+        )
+        guide.add_field(
+            name="💬 Arguments & drama",
+            value="Try a calm reminder first. Move heated arguments out of public chat if needed. Don't take sides or argue back.",
+            inline=False,
+        )
+        guide.add_field(
+            name="🚫 Spam, trolling & rule breaks",
+            value="Delete obvious spam, explain what needs to stop, and use a timeout only if it continues or is disruptive. Match the response to what happened.",
+            inline=False,
+        )
+        guide.add_field(
+            name="⚠️ Harassment, slurs & threats",
+            value="Save the relevant message/context, stop the behaviour, and alert senior staff/admins. For credible threats or immediate safety concerns, escalate straight away — don't handle it alone.",
+            inline=False,
+        )
+        guide.add_field(
+            name="🎫 Tickets & private reports",
+            value="Listen, stay respectful, keep reports private, and only share details with staff who need to know. Don't promise outcomes before staff have reviewed it.",
+            inline=False,
+        )
+        guide.add_field(
+            name="🔨 Warnings & punishments",
+            value="Explain the reason briefly and stay consistent. Never punish someone because you're annoyed. Don't ban, kick, change roles or change server settings unless your role explicitly allows it and staff policy says to.",
+            inline=False,
+        )
+        guide.add_field(
+            name="🤝 When in doubt",
+            value="Pause and ask a Senior Helper or admin. A quick staff check is better than a rushed decision. Treat everyone fairly, including friends.",
+            inline=False,
+        )
+        guide.set_footer(text="PVPClub Empire • Staff only")
+        try:
+            await channel.send(embed=guide, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.exception("Could not post staff guide in guild %s", guild.id)
+            await ctx.reply(f"{role.mention} is ready and {channel.mention} exists, but I couldn't post the guide. Check Send Messages and Embed Links.", mention_author=False)
+            return
+
+        await ctx.reply(
+            f"✅ Staff setup refreshed. Created/updated {role.mention} and posted the guide in {channel.mention}. "
+            "Senior Helper can manage messages, timeout members and manage nicknames — but can't ban, kick, manage roles/channels or administer the server.",
+            mention_author=False,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @staffguide_setup.error
+    async def staffguide_setup_error(self, ctx: commands.Context, error: commands.CommandError):
+        if isinstance(error, commands.MissingPermissions):
+            await ctx.reply("You need Manage Server to set up the staff guide.", mention_author=False)
+        elif isinstance(error, commands.BotMissingPermissions):
+            await ctx.reply("I need Manage Roles, Manage Channels, Send Messages and Embed Links for this setup.", mention_author=False)
+        else:
+            log.exception("?staffguide setup failed", exc_info=error)
+            await ctx.reply("I couldn't finish the staff guide setup. Check the bot logs for details.", mention_author=False)
+
     async def cog_load(self):
         # Re-register persistent suggestion review buttons after bot restarts.
         self.bot.add_view(SuggestionReviewView())
