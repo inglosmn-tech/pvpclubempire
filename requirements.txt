@@ -1,4 +1,5 @@
-# Discord slash commands, interactions and UI views
+# Discord slash commands, interactions and UI views (no music/voice-receive extras)
+discord.py>=2.7.1,<3.0
 # Async HTTP client and aiohttp status website
 aiohttp>=3.9.0,<4.0
 

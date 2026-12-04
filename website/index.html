@@ -40,7 +40,7 @@ main{padding-bottom:50px}.masthead{display:flex;align-items:flex-end;justify-con
 <div class="metric"><small>Tier levels</small><strong>10</strong><em>HT1 → LT5</em></div>
 </section>
 <section id="rankings">
-<div class="section-title"><div><div class="eyebrow">01 / PLAYER RANKINGS</div><h2>Leaderboard</h2><p>Overall rankings use combined tier points. Mode rankings use that mode's tier.</p></div><div class="refresh" id="updated">Updating every 60 seconds</div></div>
+<div class="section-title"><div><div class="eyebrow">01 / PLAYER RANKINGS</div><h2>Leaderboard</h2><p>Overall rankings use combined tier points. Mode rankings use that mode's tier.</p></div><div class="refresh" id="updated">Refreshing every 15 minutes</div></div>
 <div id="filters" class="mode-filters"></div>
 <div class="ladder">
 <div class="ladder-head"><span>Rank</span><span>Player</span><span>Best tier</span><span>Points</span><span>ELO</span><span>Record</span></div>
@@ -191,5 +191,5 @@ $("compare-btn").onclick=async function(){
    data.modes.map(function(mode){return '<div>'+chip((data.a.tiers||{})[mode])+'</div><div>'+esc(mode)+'</div><div>'+chip((data.b.tiers||{})[mode])+'</div>'}).join("")+'</div>';
  }catch(error){$("compare-result").innerHTML='<div class="empty">Could not find both players. Check their Minecraft usernames.</div>'}
 };
-refreshData(false);window.setInterval(function(){refreshData(true)},300000);
+refreshData(false);window.setInterval(function(){if(document.visibilityState==='visible')refreshData(true)},900000);document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')refreshData(true)});
 </script></body></html>
