@@ -9167,7 +9167,7 @@ class PvPClubTiersCog(commands.Cog):
             return web.json_response([])
         docs = await self.db_call(lambda: list(self.players.find(
             {"guild_id": gid, "banned": {"$ne": True},
-             "username_lc": {"$regex": re.escape(term.casefold())}},
+             "username_lc": {"$regex": "^" + re.escape(term.casefold())}},
             {"_id": 0, "username": 1, "tiers": 1, "elo": 1, "wins": 1, "losses": 1},
         ).limit(10)))
         rows = [safe_leaderboard_player(p) for p in docs]
@@ -9183,12 +9183,17 @@ class PvPClubTiersCog(commands.Cog):
             return web.json_response({"error": "not_configured"}, status=404)
         player = await self.db_call(self.players.find_one, {
             "guild_id": gid, "username_lc": ign.casefold(), "banned": {"$ne": True}
+        }, {
+            "_id": 0, "discord_id": 1, "username": 1, "tiers": 1, "elo": 1,
+            "wins": 1, "losses": 1, "duels_played": 1,
+            "duel_loss_streaks": 1, "created_at": 1,
         })
         if not player:
             return web.json_response({"error": "Player not found"}, status=404)
-        ranking_docs = await self.db_call(lambda: list(self.players.find({
-            "guild_id": gid, "banned": {"$ne": True}
-        })))
+        ranking_docs = await self.db_call(lambda: list(self.players.find(
+            {"guild_id": gid, "banned": {"$ne": True}},
+            {"_id": 0, "discord_id": 1, "username": 1, "tiers": 1, "elo": 1},
+        )))
         ranking_docs.sort(key=lambda p: (
             -total_tier_points(p.get("tiers") or {}),
             TIERS.index(best_tier(p.get("tiers") or {})[0]) if best_tier(p.get("tiers") or {})[0] in TIERS else len(TIERS),
@@ -9200,9 +9205,10 @@ class PvPClubTiersCog(commands.Cog):
              if int(entry.get("discord_id", 0)) == int(player["discord_id"])),
             None,
         )
-        history_rows = await self.db_call(lambda: list(self.history.find({
-            "guild_id": gid, "discord_id": player["discord_id"]
-        }).sort("created_at", DESCENDING).limit(20)))
+        history_rows = await self.db_call(lambda: list(self.history.find(
+            {"guild_id": gid, "discord_id": player["discord_id"]},
+            {"_id": 0, "gamemode": 1, "old_tier": 1, "new_tier": 1, "created_at": 1},
+        ).sort("created_at", DESCENDING).limit(20)))
         result = safe_player(player)
         result["rank"] = rank
         result["history"] = [{
@@ -9211,17 +9217,19 @@ class PvPClubTiersCog(commands.Cog):
             "createdAt": h.get("created_at").isoformat() if h.get("created_at") else None,
         } for h in history_rows]
         player_id = int(player["discord_id"])
-        duel_rows = await self.db_call(lambda: list(self.duels.find({
-            "guild_id": gid, "status": "completed",
-            "$or": [{"challenger_id": player_id}, {"opponent_id": player_id}],
-        }).sort("completed_at", DESCENDING).limit(10)))
+        duel_rows = await self.db_call(lambda: list(self.duels.find(
+            {"guild_id": gid, "status": "completed",
+             "$or": [{"challenger_id": player_id}, {"opponent_id": player_id}]},
+            {"_id": 0, "duel_id": 1, "gamemode": 1, "challenger_id": 1,
+             "opponent_id": 1, "winner_id": 1, "tier_changes": 1, "completed_at": 1},
+        ).sort("completed_at", DESCENDING).limit(10)))
         opponent_ids = {
             int(row["opponent_id"] if int(row["challenger_id"]) == player_id else row["challenger_id"])
             for row in duel_rows
         }
         opponents = await self.db_call(lambda: list(self.players.find({
             "guild_id": gid, "discord_id": {"$in": list(opponent_ids)}
-        }, {"discord_id": 1, "username": 1}))) if opponent_ids else []
+        }, {"_id": 0, "discord_id": 1, "username": 1}))) if opponent_ids else []
         opponent_names = {int(row["discord_id"]): row.get("username", "Player") for row in opponents}
         result["duelLossStreaks"] = player.get("duel_loss_streaks", {}) or {}
         result["duelHistory"] = [{
