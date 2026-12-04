@@ -3050,6 +3050,28 @@ def safe_player(player: dict) -> dict:
     }
 
 
+def safe_leaderboard_player(player: dict) -> dict:
+    """Small public payload for ranking/search lists; profile-only history stays on /api/players/{ign}."""
+    wins = int(player.get("wins", 0))
+    losses = int(player.get("losses", 0))
+    stored_tiers = player.get("tiers", {}) or {}
+    tiers = {
+        mode: tier for mode, tier in stored_tiers.items()
+        if mode in GAMEMODES and tier in TIERS
+    }
+    return {
+        "ign": player.get("username") or "Unknown",
+        "username": player.get("username") or "Unknown",
+        "region": "EU",
+        "server": "mcpvp.club",
+        "tiers": tiers,
+        "totalPoints": total_tier_points(tiers),
+        "elo": int(player.get("elo", 1000)),
+        "wins": wins,
+        "losses": losses,
+    }
+
+
 WEBSITE_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>PvPClubTiers — MCPvP Rankings</title>
 <style>
@@ -9128,10 +9150,11 @@ class PvPClubTiersCog(commands.Cog):
         gid = await self.website_guild_id()
         if not gid:
             return web.json_response([])
-        docs = await self.db_call(lambda: list(self.players.find({
-            "guild_id": gid, "banned": {"$ne": True}
-        }).limit(500)))
-        rows = [safe_player(p) for p in docs]
+        docs = await self.db_call(lambda: list(self.players.find(
+            {"guild_id": gid, "banned": {"$ne": True}},
+            {"_id": 0, "username": 1, "tiers": 1, "elo": 1, "wins": 1, "losses": 1},
+        ).limit(500)))
+        rows = [safe_leaderboard_player(p) for p in docs]
         rows.sort(key=lambda p: (-p["totalPoints"], p["ign"].casefold()))
         return web.json_response(rows)
 
@@ -9142,11 +9165,12 @@ class PvPClubTiersCog(commands.Cog):
         term = str(request.query.get("q", "")).strip()[:16]
         if not gid or not term:
             return web.json_response([])
-        docs = await self.db_call(lambda: list(self.players.find({
-            "guild_id": gid, "banned": {"$ne": True},
-            "username_lc": {"$regex": re.escape(term.casefold())},
-        }).limit(10)))
-        rows = [safe_player(p) for p in docs]
+        docs = await self.db_call(lambda: list(self.players.find(
+            {"guild_id": gid, "banned": {"$ne": True},
+             "username_lc": {"$regex": re.escape(term.casefold())}},
+            {"_id": 0, "username": 1, "tiers": 1, "elo": 1, "wins": 1, "losses": 1},
+        ).limit(10)))
+        rows = [safe_leaderboard_player(p) for p in docs]
         rows.sort(key=lambda p: (-p["totalPoints"], p["ign"].casefold()))
         return web.json_response(rows)
 
@@ -9222,9 +9246,10 @@ class PvPClubTiersCog(commands.Cog):
             return web.json_response({"error": "Unknown gamemode"}, status=404)
         if not gid:
             return web.json_response([])
-        rows = await self.db_call(lambda: list(self.players.find({
-            "guild_id": gid, "banned": {"$ne": True}
-        })))
+        rows = await self.db_call(lambda: list(self.players.find(
+            {"guild_id": gid, "banned": {"$ne": True}},
+            {"_id": 0, "username": 1, "tiers": 1, "elo": 1, "wins": 1, "losses": 1},
+        )))
         if mode == "Overall":
             rows = [p for p in rows if best_tier(p.get("tiers", {}))[0]]
             rows.sort(key=lambda p: (-total_tier_points(p.get("tiers") or {}),
@@ -9233,7 +9258,7 @@ class PvPClubTiersCog(commands.Cog):
             rows = [p for p in rows if (p.get("tiers") or {}).get(mode) in TIERS]
             rows.sort(key=lambda p: (TIERS.index((p.get("tiers") or {})[mode]),
                                      -total_tier_points(p.get("tiers") or {})))
-        return web.json_response([safe_player(p) for p in rows[:100]])
+        return web.json_response([safe_leaderboard_player(p) for p in rows[:100]])
 
     async def web_testers(self, request):
         if self.db is None:
