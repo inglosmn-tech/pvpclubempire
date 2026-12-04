@@ -507,6 +507,7 @@ class LevelingCog(commands.Cog):
             "enabled": True,
             "last_activity_at": time.time(),
             "last_ping_at": 0,
+            "last_auto_ping_date": "",
             "user_ping_dates": {},
         }
         await self.bot.store.save()
@@ -515,6 +516,21 @@ class LevelingCog(commands.Cog):
             "I'll automatically ping after 1 hour of silence and post a random Minecraft/PvP discussion or poll. "
             "Members can manually ping this role once per day; repeat pings or pings within 1 hour of another member's ping result in a 15-minute timeout."
         )
+
+    @commands.command(name="chatpingchannel")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    async def chatpingchannel(self, ctx: commands.Context, channel: discord.TextChannel):
+        """Move automatic dead-chat prompts to another text channel."""
+        config = self._config(ctx.guild.id)
+        deadchat = config.get("deadchat") or {}
+        if not deadchat.get("enabled") or not deadchat.get("role_id"):
+            await ctx.reply("Dead-chat pings are not set up yet. Run ?deadchatsetup @role first.")
+            return
+        deadchat["channel_id"] = channel.id
+        deadchat["last_activity_at"] = time.time()
+        await self.bot.store.save()
+        await ctx.reply(f"✅ Dead-chat pings will now use {channel.mention}. The one-per-day limit is unchanged.")
 
     @commands.command(name="deadchatstop")
     @commands.guild_only()
@@ -527,26 +543,16 @@ class LevelingCog(commands.Cog):
         await ctx.reply("🛑 Deadchat pings are disabled.")
 
     DEADCHAT_PROMPTS = [
-        ("⚔️ Mace PvP: What's the most underrated combo?", ["Wind charge + mace", "Elytra swap", "Anchor + mace", "A clean crit chain"]),
-        ("🎯 Pick one to master forever", ["Sword PvP", "Axe PvP", "Mace PvP", "Crystal PvP"]),
-        ("🧠 What's the biggest skill issue in PvP?", ["Bad aim", "Panic healing", "Missing crits", "Bad movement"]),
-        ("🔥 Which Minecraft update changed PvP the most?", ["1.9 combat", "1.16 Nether", "1.20 Trails & Tales", "1.21 Tricky Trials"]),
-        ("🏆 What's harder to learn?", ["Perfect W-tapping", "Consistent shield breaks", "Mace combos", "Clutching under pressure"]),
-        ("💀 You're on 1 heart. What's your play?", ["Pearl out", "Go for the combo", "Build/reset", "Full send"]),
-        ("🛡️ Best offhand item for a fight?", ["Totem", "Shield", "Ender pearl", "Wind charge"]),
-        ("🎮 Which gamemode deserves more players?", ["Sword", "Axe", "Mace", "Crystal"]),
-        ("📈 What makes someone actually good at PvP?", ["Aim", "Game sense", "Movement", "Consistency"]),
-        ("😂 What's the funniest way to lose a duel?", ["Fall damage", "Miss every hit", "Accidental pearl", "Get comboed into a wall"]),
-        ("🧪 Add one item to competitive PvP. What is it?", ["Old combat fishing rod", "New potion", "Grapple hook", "Nothing, keep it balanced"]),
-        ("⚡ Best clutch: what are you choosing?", ["Water bucket", "Wind charge", "Ender pearl", "Hay bale"]),
-        ("👑 Who wins in a best-of-5?", ["Mechanically cracked player", "Smart strategist", "Aggressive rusher", "Calm player"]),
-        ("🧱 What's the most annoying map feature?", ["Tiny platforms", "Lava", "Random obstacles", "No space to reset"]),
-        ("🎧 What do you listen to while grinding tiers?", ["Music", "Discord VC", "Game sounds only", "YouTube in the background"]),
-        ("🤝 Duo queue: what matters most?", ["Good comms", "Matching skill", "Trust", "Funny teammate"]),
-        ("🔍 Which skill should every beginner learn first?", ["Strafing", "Hotkey swaps", "Spacing", "Healing timing"]),
-        ("🗳️ Hot take: what is overrated?", ["High CPS", "Fancy cosmetics", "Long combos", "Expensive gear"]),
-        ("🧨 Which fight would you watch?", ["Top sword players", "Top mace players", "Random gamemode challenge", "Tester vs tester"]),
-        ("🌍 What's the best thing about EU PvP?", ["Fast queues", "Strong competition", "Community", "Late-night games"]),
+        "Someone in this server is trying to improve at PvP but keeps hitting the same wall. What is the one mistake you see players make most often, and what actually helped you get past it? Ask someone who replies what they would try next.",
+        "Tell us about a Minecraft PvP fight you still remember — what happened, what did you do, and what would you change if you could replay it? Reply to someone else's story with how you would have handled it.",
+        "What is one opinion about Minecraft PvP that you used to believe but changed your mind about after getting better? What made you change it?",
+        "Imagine we are building the perfect community practice night. What would people actually do together so nobody gets bored after one match? Build on someone else's idea.",
+        "What is the most useful piece of advice a better player has ever given you? Did it work, and what advice would you give to someone at your current skill level?",
+        "You can change one thing about the way people practise Minecraft PvP to make the community better. What would you change, why, and how could we make it happen here?",
+        "Describe a moment when you nearly gave up on a gamemode or skill but kept practising. What made you continue, and what would you tell someone in that situation now?",
+        "What makes a PvP teammate genuinely enjoyable to play with beyond their skill? Share an example, then ask someone else what they value in a teammate.",
+        "If a new player joined this server today and wanted to improve without feeling lost, what should their first week look like? Add to the plan someone else suggests.",
+        "What's a Minecraft PvP habit you think is underrated because it looks boring, but makes a huge difference over time? Explain how you learned it."
     ]
 
     async def _handle_deadchat_role_ping(self, message: discord.Message) -> None:
@@ -637,15 +643,14 @@ class LevelingCog(commands.Cog):
                 continue
             if latest_activity <= 0 or now_ts - latest_activity < 3600:
                 continue
-            last_ping_at = float(deadchat.get("last_ping_at", 0) or 0)
-            if last_ping_at and now_ts - last_ping_at < 3600:
+            today = datetime.now(ZoneInfo("Europe/Amsterdam")).date().isoformat()
+            if deadchat.get("last_auto_ping_date") == today:
                 continue
 
-            topic, options = random.choice(self.DEADCHAT_PROMPTS)
+            topic = random.choice(self.DEADCHAT_PROMPTS)
             embed = level_embed(
-                "💬 DEAD CHAT? LET'S FIX THAT",
-                f"{topic}\n\n" + "\n".join(f"**{index}.** {option}" for index, option in enumerate(options, 1))
-                + "\n\nReply with your pick and explain why. Keep it chill 👇",
+                "💬 DEAD CHAT? LET'S GET A CONVERSATION GOING",
+                topic + "\n\n" + "Don't just drop a one-word answer — share the story behind it, then reply to someone else's message and ask them a follow-up.",
                 0x5865F2,
             )
             embed.set_footer(text="PVPClub Empire • Minecraft & PvP community")
@@ -659,6 +664,7 @@ class LevelingCog(commands.Cog):
                 log.exception("Could not send deadchat discussion in guild %s", guild.id)
                 continue
             deadchat["last_ping_at"] = now_ts
+            deadchat["last_auto_ping_date"] = today
             deadchat["last_activity_at"] = now_ts
             await self.bot.store.save()
 
