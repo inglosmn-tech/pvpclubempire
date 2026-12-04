@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://pvpclubempire.onrender.com/api/:path*"
+    }
+  ]
+}
