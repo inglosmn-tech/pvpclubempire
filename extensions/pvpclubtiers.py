@@ -9167,7 +9167,7 @@ class PvPClubTiersCog(commands.Cog):
             return web.json_response([])
         docs = await self.db_call(lambda: list(self.players.find(
             {"guild_id": gid, "banned": {"$ne": True},
-             "username_lc": {"$regex": "^" + re.escape(term.casefold())}},
+             "username_lc": {"$regex": re.escape(term.casefold())}},
             {"_id": 0, "username": 1, "tiers": 1, "elo": 1, "wins": 1, "losses": 1},
         ).limit(10)))
         rows = [safe_leaderboard_player(p) for p in docs]
