@@ -614,7 +614,7 @@ class LevelingCog(commands.Cog):
     async def on_message(self, message: discord.Message):
         await self._handle_deadchat_role_ping(message)
 
-    @tasks.loop(seconds=60)
+    @tasks.loop(minutes=5)
     async def deadchat_watcher(self):
         """Post a random Minecraft/PvP topic whenever the configured channel has been silent for an hour."""
         now_ts = time.time()
