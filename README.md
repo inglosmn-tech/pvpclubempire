@@ -32,7 +32,6 @@ Keep the `extensions/` folder alongside `main.py`; the bot loads those cogs at s
 | `DATABASE_STORAGE_LIMIT_MB` | Set this to the real database quota shown in your Neon plan, in MiB. Enables 80% and 95% usage warnings and percentage display in `?storage`. Do not guess this value. |
 | `PVPCLUBTIERS_WEBSITE_URL` | Public tier website URL for the Discord panels; defaults to Render's `RENDER_EXTERNAL_URL`. |
 | `OPENAI_API_KEY` | Enables optional OpenAI moderation checks in AutoMod. |
-| `SPOTIFY_CLIENT_ID` | Optional Spotify Web API client ID for reading playlist/track metadata. Spotify audio is never extracted or streamed. |
 | `ALLOW_EPHEMERAL_STORAGE=1` | Allows JSON-only storage for temporary local development. Do not use this for a production Render deployment. |
 | `DATA_FILE` | Local JSON snapshot path; defaults to `bot_data.json`. |
 
