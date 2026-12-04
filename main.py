@@ -1057,7 +1057,7 @@ class EmpireBot(commands.Bot):
             ):
                 etag = f'"{hashlib.sha256(response.body).hexdigest()}"'
                 if request.path.startswith("/api/"):
-                    cache_control = "public, max-age=300, stale-while-revalidate=600"
+                    cache_control = "public, max-age=900, stale-while-revalidate=1800"
                 else:
                     cache_control = "public, max-age=3600, stale-while-revalidate=86400"
                 response.headers["ETag"] = etag
