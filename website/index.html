@@ -68,15 +68,23 @@ function avatar(ign,size){return "https://mc-heads.net/avatar/"+encodeURICompone
 function bestTier(p){var found=Object.entries(p.tiers||{}).filter(function(x){return state.modes.indexOf(x[0])>=0&&tierNames.indexOf(x[1])>=0});found.sort(function(a,b){return tierNames.indexOf(a[1])-tierNames.indexOf(b[1])});return found[0]||[null,null]}
 function playerPoints(p,mode){return mode==="Overall"?Number(p.totalPoints||0):Number(tierPoints[(p.tiers||{})[mode]]||0)}
 async function getJson(url){var response=await fetch(url);var data=await response.json();if(!response.ok)throw Error(data.error||"Could not load data");return data}
+var lastRefreshAt=0,refreshInFlight=null;
 async function refreshData(quiet){
- try{
-  var result=await Promise.all([getJson("/api/config"),getJson("/api/players"),getJson("/api/stats"),getJson("/api/activity"),getJson("/api/testers")]);
-  state.modes=result[0].modes;state.players=result[1];
-  $("metric-players").textContent=Number(result[2].players||0).toLocaleString();
-  $("metric-tests").textContent=Number(result[2].tests||0).toLocaleString();
-  renderFilters();renderBoard();renderActivity(result[3]);renderTesters(result[4]);
-  $("updated").textContent="UPDATED "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
- }catch(error){if(!quiet)$("board").innerHTML='<div class="empty">The ladder is temporarily unavailable. Please refresh.</div>';console.error(error)}
+ if(refreshInFlight)return refreshInFlight;
+ if(quiet&&Date.now()-lastRefreshAt<300000)return;
+ lastRefreshAt=Date.now();
+ refreshInFlight=(async function(){
+  try{
+   var result=await Promise.all([getJson("/api/config"),getJson("/api/players"),getJson("/api/stats"),getJson("/api/activity"),getJson("/api/testers")]);
+   state.modes=result[0].modes;state.players=result[1];
+   $("metric-players").textContent=Number(result[2].players||0).toLocaleString();
+   $("metric-tests").textContent=Number(result[2].tests||0).toLocaleString();
+   renderFilters();renderBoard();renderActivity(result[3]);renderTesters(result[4]);
+   $("updated").textContent="UPDATED "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
+  }catch(error){if(!quiet)$("board").innerHTML='<div class="empty">The ladder is temporarily unavailable. Please refresh.</div>';console.error(error)}
+  finally{refreshInFlight=null}
+ })();
+ return refreshInFlight;
 }
 function renderFilters(){
  var modes=["Overall"].concat(state.modes);
@@ -191,5 +199,5 @@ $("compare-btn").onclick=async function(){
    data.modes.map(function(mode){return '<div>'+chip((data.a.tiers||{})[mode])+'</div><div>'+esc(mode)+'</div><div>'+chip((data.b.tiers||{})[mode])+'</div>'}).join("")+'</div>';
  }catch(error){$("compare-result").innerHTML='<div class="empty">Could not find both players. Check their Minecraft usernames.</div>'}
 };
-refreshData(false);window.setInterval(function(){if(document.visibilityState==='visible')refreshData(true)},900000);document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')refreshData(true)});
+refreshData(false);window.setInterval(function(){if(document.visibilityState==='visible')refreshData(true)},900000);document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'&&Date.now()-lastRefreshAt>=300000)refreshData(true)});
 </script></body></html>
