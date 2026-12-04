@@ -513,7 +513,7 @@ class LevelingCog(commands.Cog):
         await self.bot.store.save()
         await ctx.reply(
             f"✅ Dead chat is set up in {ctx.channel.mention} for {role.mention}. "
-            "I'll automatically ping after 1 hour of silence and post a random Minecraft/PvP discussion or poll. "
+            "I'll post one open-ended Minecraft/PvP conversation starter per day, only after 1 hour of silence. "
             "Members can manually ping this role once per day; repeat pings or pings within 1 hour of another member's ping result in a 15-minute timeout."
         )
 
