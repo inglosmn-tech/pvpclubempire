@@ -9064,7 +9064,7 @@ class PvPClubTiersCog(commands.Cog):
                 self.last_wrong_feedback[key] = now
                 await message.reply("❌ Not quite — try again!")
 
-    @tasks.loop(seconds=30)
+    @tasks.loop(minutes=1)
     async def trivia_watcher(self):
         if self.db is None:
             return
