@@ -5,7 +5,7 @@ import asyncio
 import logging
 import random
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import discord
@@ -150,49 +150,16 @@ class LevelResetView(discord.ui.View):
 
 
 
-class DeadchatRewardView(discord.ui.View):
-    """Persistent one-claim reward button for an active deadchat event."""
-    def __init__(self, cog: "LevelingCog"):
-        super().__init__(timeout=None)
-        self.cog = cog
-
-    @discord.ui.button(label="Claim 5 XP", emoji="🎁", style=discord.ButtonStyle.success,
-                       custom_id="deadchat:claim-xp")
-    async def claim_xp(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member):
-            await interaction.response.send_message("This reward is only available in the server.", ephemeral=True)
-            return
-        config = self.cog._config(interaction.guild.id)
-        event = config.get("deadchat_event") or {}
-        now = time.time()
-        if int(event.get("message_id", 0)) != interaction.message.id or float(event.get("active_until", 0)) <= now:
-            await interaction.response.send_message("This deadchat XP event has ended.", ephemeral=True)
-            return
-        claimed = {int(x) for x in event.get("claimed", []) if str(x).isdigit()}
-        if interaction.user.id in claimed:
-            await interaction.response.send_message("You already claimed your 5 XP for this event!", ephemeral=True)
-            return
-        claimed.add(interaction.user.id)
-        event["claimed"] = sorted(claimed)
-        await self.cog.bot.store.save()
-        await self.cog.award_xp(interaction.user, 5, voice=False)
-        await interaction.response.send_message("You claimed **5 XP**! Keep the chat active for 3× XP.", ephemeral=True)
-
-
 class LevelingCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.text_cooldowns: dict[tuple[int, int], float] = {}
-        self.deadchat_view = DeadchatRewardView(self)
-        self.bot.add_view(self.deadchat_view)
         self.cat_invasion_locks: dict[int, asyncio.Lock] = {}
         self.voice_xp_loop.start()
-        self.deadchat_watcher.start()
         self.cat_invasion_watcher.start()
 
     def cog_unload(self):
         self.voice_xp_loop.cancel()
-        self.deadchat_watcher.cancel()
         self.cat_invasion_watcher.cancel()
 
     def _config(self, guild_id: int) -> dict:
@@ -237,9 +204,6 @@ class LevelingCog(commands.Cog):
         ignored_roles = {int(x) for x in config.get("ignored_roles", []) if str(x).isdigit()}
         if any(role.id in ignored_roles for role in message.author.roles):
             return
-        deadchat = config.get("deadchat") or {}
-        if int(deadchat.get("channel_id", 0) or 0) == message.channel.id:
-            deadchat["last_activity_at"] = time.time()
         key = (message.guild.id, message.author.id)
         now = time.monotonic()
         if now - self.text_cooldowns.get(key, 0.0) < 60:
@@ -250,10 +214,8 @@ class LevelingCog(commands.Cog):
         if len(self.text_cooldowns) > 2000:
             cutoff = now - 60.0
             self.text_cooldowns = {k: stamp for k, stamp in self.text_cooldowns.items() if stamp >= cutoff}
-        event = config.get("deadchat_event") or {}
-        deadchat_boost = 3 if float(event.get("active_until", 0)) > time.time() else 1
         # award_xp applies configured role multipliers once; do not apply them here too.
-        amount = max(1, random.randint(15, 25) * deadchat_boost)
+        amount = random.randint(15, 25)
         try:
             await self.award_xp(message.author, amount, voice=False)
         except Exception:
@@ -486,191 +448,6 @@ class LevelingCog(commands.Cog):
             lines.append(f"{marker} <@{row['user_id']}> — **Level {row['level']}** · {row['total_xp']:,} XP")
         e = level_embed("🏆 Level Leaderboard", "\n".join(lines) or "No XP earned yet. Be the first to reach the leaderboard.")
         await interaction.response.send_message(embed=e, view=LeaderboardView(self, interaction.guild_id))
-
-
-    @commands.command(name="deadchatsetup", aliases=["deadchat"])
-    @commands.guild_only()
-    @commands.has_guild_permissions(manage_guild=True)
-    async def deadchat(self, ctx: commands.Context, role: discord.Role):
-        """Configure daily deadchat pings in the channel where this command is used."""
-        if role.is_default() or role.managed:
-            await ctx.reply("Choose a normal, mentionable server role.")
-            return
-        if not isinstance(ctx.channel, discord.TextChannel):
-            await ctx.reply("Use this command in a text channel.")
-            return
-        config = self._config(ctx.guild.id)
-        config["deadchat"] = {
-            "channel_id": ctx.channel.id,
-            "role_id": role.id,
-            "timezone": "Europe/Amsterdam",
-            "enabled": True,
-            "last_activity_at": time.time(),
-            "last_ping_at": 0,
-            "last_auto_ping_date": "",
-            "user_ping_dates": {},
-        }
-        await self.bot.store.save()
-        await ctx.reply(
-            f"✅ Dead chat is set up in {ctx.channel.mention} for {role.mention}. "
-            "I'll post one open-ended Minecraft/PvP conversation starter per day, only after 1 hour of silence. "
-            "Members can manually ping this role once per day; repeat pings or pings within 1 hour of another member's ping result in a 15-minute timeout."
-        )
-
-    @commands.command(name="chatpingchannel")
-    @commands.guild_only()
-    @commands.has_guild_permissions(manage_guild=True)
-    async def chatpingchannel(self, ctx: commands.Context, channel: discord.TextChannel):
-        """Move automatic dead-chat prompts to another text channel."""
-        config = self._config(ctx.guild.id)
-        deadchat = config.get("deadchat") or {}
-        if not deadchat.get("enabled") or not deadchat.get("role_id"):
-            await ctx.reply("Dead-chat pings are not set up yet. Run ?deadchatsetup @role first.")
-            return
-        deadchat["channel_id"] = channel.id
-        deadchat["last_activity_at"] = time.time()
-        await self.bot.store.save()
-        await ctx.reply(f"✅ Dead-chat pings will now use {channel.mention}. The one-per-day limit is unchanged.")
-
-    @commands.command(name="deadchatstop")
-    @commands.guild_only()
-    @commands.has_guild_permissions(manage_guild=True)
-    async def deadchatstop(self, ctx: commands.Context):
-        config = self._config(ctx.guild.id)
-        deadchat = config.get("deadchat") or {}
-        deadchat["enabled"] = False
-        await self.bot.store.save()
-        await ctx.reply("🛑 Deadchat pings are disabled.")
-
-    DEADCHAT_PROMPTS = [
-        "Someone in this server is trying to improve at PvP but keeps hitting the same wall. What is the one mistake you see players make most often, and what actually helped you get past it? Ask someone who replies what they would try next.",
-        "Tell us about a Minecraft PvP fight you still remember — what happened, what did you do, and what would you change if you could replay it? Reply to someone else's story with how you would have handled it.",
-        "What is one opinion about Minecraft PvP that you used to believe but changed your mind about after getting better? What made you change it?",
-        "Imagine we are building the perfect community practice night. What would people actually do together so nobody gets bored after one match? Build on someone else's idea.",
-        "What is the most useful piece of advice a better player has ever given you? Did it work, and what advice would you give to someone at your current skill level?",
-        "You can change one thing about the way people practise Minecraft PvP to make the community better. What would you change, why, and how could we make it happen here?",
-        "Describe a moment when you nearly gave up on a gamemode or skill but kept practising. What made you continue, and what would you tell someone in that situation now?",
-        "What makes a PvP teammate genuinely enjoyable to play with beyond their skill? Share an example, then ask someone else what they value in a teammate.",
-        "If a new player joined this server today and wanted to improve without feeling lost, what should their first week look like? Add to the plan someone else suggests.",
-        "What's a Minecraft PvP habit you think is underrated because it looks boring, but makes a huge difference over time? Explain how you learned it."
-    ]
-
-    async def _handle_deadchat_role_ping(self, message: discord.Message) -> None:
-        if not message.guild or message.author.bot or not isinstance(message.author, discord.Member):
-            return
-        config = self._config(message.guild.id)
-        deadchat = config.get("deadchat") or {}
-        if not deadchat.get("enabled") or message.channel.id != int(deadchat.get("channel_id", 0) or 0):
-            return
-        role_id = int(deadchat.get("role_id", 0) or 0)
-        if not role_id or not any(role.id == role_id for role in message.role_mentions):
-            return
-        member = message.author
-        # Staff are exempt so moderation and setup workflows cannot lock out staff.
-        if member.guild_permissions.administrator or member.guild_permissions.manage_guild or member.guild_permissions.manage_messages:
-            return
-
-        now = time.time()
-        today = datetime.now(ZoneInfo("Europe/Amsterdam")).date().isoformat()
-        ping_dates = deadchat.setdefault("user_ping_dates", {})
-        # Keep only recent dates to prevent unbounded config growth.
-        ping_dates = {
-            str(user_id): [str(day) for day in dates if str(day) == today]
-            for user_id, dates in ping_dates.items()
-            if any(str(day) == today for day in dates)
-        }
-        deadchat["user_ping_dates"] = ping_dates
-        user_days = ping_dates.setdefault(str(member.id), [])
-        last_ping_at = float(deadchat.get("last_ping_at", 0) or 0)
-        repeated_today = today in user_days
-        another_ping_too_recent = last_ping_at > 0 and now - last_ping_at < 3600
-
-        # Record every attempted manual ping so repeated attempts cannot bypass the cooldown.
-        if not repeated_today:
-            user_days.append(today)
-        deadchat["last_ping_at"] = now
-        await self.bot.store.save()
-
-        if not (repeated_today or another_ping_too_recent):
-            return
-        if message.guild.me is None or not message.guild.me.guild_permissions.moderate_members:
-            await message.reply("⚠️ Dead chat ping cooldown triggered, but I don't have **Timeout Members** permission.", mention_author=False)
-            return
-        try:
-            await member.timeout(
-                timedelta(minutes=15),
-                reason="Dead chat role ping cooldown: one ping per member per day and at least one hour between pings.",
-            )
-        except (discord.Forbidden, discord.HTTPException):
-            log.exception("Could not timeout deadchat role pinger %s in guild %s", member.id, message.guild.id)
-            return
-        reasons = []
-        if repeated_today:
-            reasons.append("you already used your daily dead chat ping")
-        if another_ping_too_recent:
-            reasons.append("someone pinged the dead chat role within the last hour")
-        await message.reply(
-            f"⏱️ {member.mention} timed out for **15 minutes** because { ' and '.join(reasons) }. "
-            "Please let the chat breathe and don't spam the ping.",
-            mention_author=False,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        await self._handle_deadchat_role_ping(message)
-
-    @tasks.loop(minutes=5)
-    async def deadchat_watcher(self):
-        """Post a random Minecraft/PvP topic whenever the configured channel has been silent for an hour."""
-        now_ts = time.time()
-        for guild in list(self.bot.guilds):
-            config = self._config(guild.id)
-            deadchat = config.get("deadchat") or {}
-            if not deadchat.get("enabled"):
-                continue
-            channel = guild.get_channel(int(deadchat.get("channel_id", 0) or 0))
-            role = guild.get_role(int(deadchat.get("role_id", 0) or 0))
-            if not isinstance(channel, discord.TextChannel) or role is None:
-                continue
-            latest_activity = 0.0
-            try:
-                async for latest_message in channel.history(limit=1):
-                    latest_activity = latest_message.created_at.timestamp()
-                    break
-            except discord.HTTPException:
-                log.exception("Could not check dead chat activity in guild %s", guild.id)
-                continue
-            if latest_activity <= 0 or now_ts - latest_activity < 3600:
-                continue
-            today = datetime.now(ZoneInfo("Europe/Amsterdam")).date().isoformat()
-            if deadchat.get("last_auto_ping_date") == today:
-                continue
-
-            topic = random.choice(self.DEADCHAT_PROMPTS)
-            embed = level_embed(
-                "💬 DEAD CHAT? LET'S GET A CONVERSATION GOING",
-                topic + "\n\n" + "Don't just drop a one-word answer — share the story behind it, then reply to someone else's message and ask them a follow-up.",
-                0x5865F2,
-            )
-            embed.set_footer(text="PVPClub Empire • Minecraft & PvP community")
-            try:
-                await channel.send(
-                    content=role.mention,
-                    embed=embed,
-                    allowed_mentions=discord.AllowedMentions(roles=[role]),
-                )
-            except discord.HTTPException:
-                log.exception("Could not send deadchat discussion in guild %s", guild.id)
-                continue
-            deadchat["last_ping_at"] = now_ts
-            deadchat["last_auto_ping_date"] = today
-            deadchat["last_activity_at"] = now_ts
-            await self.bot.store.save()
-
-    @deadchat_watcher.before_loop
-    async def before_deadchat_watcher(self):
-        await self.bot.wait_until_ready()
 
 
     async def process_cat_invasion_message(self, message: discord.Message, config: dict | None = None):
