@@ -119,6 +119,7 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `/trivia-leaderboard` — trivia points leaderboard.
 - `/tierwatch`, `/tierunwatch`, `/tierwatchlist` — manage official profile change tracking.
 - `/meowstreak`, `/meowstats`, `/meowboard` — meow statistics and leaderboard.
+- `/makemeow` — make yourself or a chosen member meow. Custom text only works for your own meow.
 - `/suggest`, `/birthday`, `/birthdayremove` — community utilities.
 - `/rank`, `/leaderboard`, `/level-admin`, `/level-reset` — server leveling and XP.
 - `/automod toggle`, `/automod module`, `/automod addterm`, `/automod removeterm`, `/automod immune-role`, `/automod immune-channel`, `/automod invite-code`, `/automod setlog` — AutoMod configuration.

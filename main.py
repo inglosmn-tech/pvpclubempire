@@ -1909,15 +1909,36 @@ async def ship(interaction: discord.Interaction, user1: discord.Member, user2: d
     await interaction.response.send_message(embed=embed("💞 Empire Ship Scanner", f"**{name}**\n{user1.mention} × {user2.mention}\n**Compatibility:** {score}%\n{verdict}", PINK))
 
 
-@bot.tree.command(name="makemeow", description="Post a meow using your own Discord name and avatar.")
-@app_commands.describe(message="The meow message to post (maximum 500 characters).")
+MAKEMEOW_SOUNDS = (
+    "meow :3", "meow", "mrrp", "mrrow?", "nyah~", "purrrr", "mew mew", "MEOWWW",
+    "meow meow meow", "*stretches* ...meow", "mraow >:3", "prrrt",
+)
+
+
+@bot.tree.command(name="makemeow", description="Make yourself or another member meow.")
+@app_commands.describe(
+    user="Who should meow? Leave empty to meow yourself.",
+    message="Your own meow text (maximum 500 characters). Only works for yourself.",
+)
 @app_commands.checks.cooldown(1, 30.0)
-async def makemeow(interaction: discord.Interaction, message: str = "meow :3"):
+async def makemeow(interaction: discord.Interaction, user: discord.Member | None = None, message: str | None = None):
     guild = interaction.guild
     channel = interaction.channel
     if guild is None or channel is None:
         await interaction.response.send_message("This command only works inside a server channel.", ephemeral=True)
         return
+
+    target = user or interaction.user
+    is_self = target.id == interaction.user.id
+    # Custom text is limited to the caller, so nobody can put words in someone else's mouth.
+    if not is_self and message is not None:
+        await interaction.response.send_message(
+            "You can only write custom text for your own meow. Leave `message` empty to make someone else meow.",
+            ephemeral=True
+        )
+        return
+    if message is None:
+        message = "meow :3" if is_self else random.choice(MAKEMEOW_SOUNDS)
     if not message.strip() or len(message) > 500:
         await interaction.response.send_message("Your message must be 1–500 characters.", ephemeral=True)
         return
@@ -1931,45 +1952,30 @@ async def makemeow(interaction: discord.Interaction, message: str = "meow :3"):
     bot_member = guild.me
     if bot_member is None or not parent.permissions_for(bot_member).manage_webhooks:
         await interaction.response.send_message(
-            "I need **Manage Webhooks** in this channel to post a meow with your own avatar.",
+            "I need **Manage Webhooks** in this channel to post a meow.",
             ephemeral=True
         )
         return
 
     await interaction.response.defer(ephemeral=True, thinking=True)
+    send_args = {
+        "content": message.strip(),
+        "username": target.display_name[:80],
+        "avatar_url": target.display_avatar.url,
+        "allowed_mentions": discord.AllowedMentions.none(),
+        "wait": True,
+    }
+    if thread is not None:
+        send_args["thread"] = thread
     try:
         webhook = await bot.get_meow_webhook(parent)
-        send_args = {
-            "content": message.strip(),
-            "username": interaction.user.display_name[:80],
-            "avatar_url": interaction.user.display_avatar.url,
-            "allowed_mentions": discord.AllowedMentions.none(),
-            "wait": True,
-        }
-        if thread is not None:
-            send_args["thread"] = thread
-        await webhook.send(**send_args)
-    except discord.NotFound:
-        # A cached webhook may have been deleted; recreate it once and retry.
-        bot.meow_webhooks.pop(parent.id, None)
         try:
+            await webhook.send(**send_args)
+        except discord.NotFound:
+            # A cached webhook may have been deleted; recreate it once and retry.
+            bot.meow_webhooks.pop(parent.id, None)
             webhook = await bot.get_meow_webhook(parent)
-            if thread is not None:
-                await webhook.send(
-                    content=message.strip(), username=interaction.user.display_name[:80],
-                    avatar_url=interaction.user.display_avatar.url,
-                    allowed_mentions=discord.AllowedMentions.none(), wait=True, thread=thread
-                )
-            else:
-                await webhook.send(
-                    content=message.strip(), username=interaction.user.display_name[:80],
-                    avatar_url=interaction.user.display_avatar.url,
-                    allowed_mentions=discord.AllowedMentions.none(), wait=True
-                )
-        except discord.HTTPException:
-            log.exception("Could not recreate the meow webhook in channel %s.", parent.id)
-            await interaction.followup.send("I couldn't create or use the meow webhook. Check my Manage Webhooks permission.", ephemeral=True)
-            return
+            await webhook.send(**send_args)
     except discord.Forbidden:
         await interaction.followup.send("Discord denied webhook access. Give me **Manage Webhooks** in this channel.", ephemeral=True)
         return
@@ -1979,8 +1985,8 @@ async def makemeow(interaction: discord.Interaction, message: str = "meow :3"):
         return
 
     await interaction.followup.send(
-        "🐾 Your meow was posted using **your own** display name and profile picture. The `/makemeow` interaction remains visible.",
-        ephemeral=True
+        "🐾 You meowed!" if is_self else f"🐾 You made {target.mention} meow!",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
     )
 
 # ---------------------------------------------------------------------------
