@@ -90,6 +90,7 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `?testerappsetup #review-channel` — configure the tester application review channel and refresh the Apply for Tier Tester panel in `#tier-info`. Applicants choose a gamemode and submit their Minecraft IGN, current tier/rank, testing experience and reason; the form is sent to the configured review channel. Only the server owner can accept or reject. Accepted applicants receive only that gamemode's Tester role. Run `?tiersetup` first. Requires `MONGO_URI`.
 - `?triviasetup` — create/configure `#trivia` and start a new question every 20 minutes. Correct answers earn one point.
 - `?triviastop` — pause scheduled trivia.
+- `?spam1 #channel` — same as `?spamchannel`, but for any channel you mention. Use `?spam1 #channel off` or `?spam1 #channel status` to manage it.
 - `?spamchannel` — mark the current channel as a spam zone where normal bot AutoMod is bypassed but the anti-macro human check stays active. Use `?spamchannel off` to disable it or `?spamchannel status` to check.
 - `?storage` — inspect database storage usage.
 - `?levelsetup` or `/level-setup` — set up XP/voice leveling, a `#level-ups` channel and neutral milestone roles. Existing bot-created cat-themed level roles and channels are renamed when possible.

@@ -899,9 +899,21 @@ class AutoModCog(commands.Cog):
         if not isinstance(ctx.channel, discord.TextChannel):
             await ctx.reply("Run this command inside a normal text channel.")
             return
+        await self._set_spam_channel(ctx, ctx.channel, action, "?spamchannel [on|off|status]")
+
+    @commands.command(name="spam1")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    async def spam1(self, ctx: commands.Context, channel: discord.TextChannel, action: str = "on"):
+        """Allow spam in the chosen channel, from any channel."""
+        await self._set_spam_channel(ctx, channel, action, "?spam1 #channel [on|off|status]")
+
+    async def _set_spam_channel(
+        self, ctx: commands.Context, channel: discord.TextChannel, action: str, usage: str
+    ) -> None:
         action = action.casefold()
         if action not in {"on", "enable", "off", "disable", "remove", "status"}:
-            await ctx.reply("Usage: ?spamchannel [on|off|status]")
+            await ctx.reply(f"Usage: {usage}")
             return
 
         config = self.engine._config(ctx.guild.id)
@@ -909,26 +921,26 @@ class AutoModCog(commands.Cog):
             int(channel_id) for channel_id in config.get("spam_channels", [])
             if str(channel_id).isdigit()
         }
-        enabled = ctx.channel.id in channels
+        enabled = channel.id in channels
 
         if action == "status":
             state = "ON — normal AutoMod is bypassed; anti-macro remains active" if enabled else "OFF"
-            await ctx.reply(f"Spam-channel mode for {ctx.channel.mention}: **{state}**.")
+            await ctx.reply(f"Spam-channel mode for {channel.mention}: **{state}**.")
             return
 
         if action in {"on", "enable"}:
-            channels.add(ctx.channel.id)
+            channels.add(channel.id)
             config["spam_channels"] = sorted(channels)
             await self.bot.store.save()
             await ctx.reply(
-                f"✅ {ctx.channel.mention} is now a **spam channel**. "
-                "Normal bot AutoMod is disabled here; anti-macro detection stays on."
+                f"✅ {channel.mention} is now a **spam channel**. "
+                "Normal bot AutoMod is disabled there; anti-macro detection stays on."
             )
         else:
-            channels.discard(ctx.channel.id)
+            channels.discard(channel.id)
             config["spam_channels"] = sorted(channels)
             await self.bot.store.save()
-            await ctx.reply(f"✅ Spam-channel mode is now **OFF** in {ctx.channel.mention}.")
+            await ctx.reply(f"✅ Spam-channel mode is now **OFF** in {channel.mention}.")
 
 
 
@@ -1212,6 +1224,9 @@ async def automod_native_sync(interaction: discord.Interaction):
             exempt_channels = [guild.get_channel(int(x)) for x in config.get("immune_channels", []) if str(x).isdigit()]
             exempt_roles = [x for x in exempt_roles if x][:20]
             exempt_channels = [x for x in exempt_channels if x][:50]
+            # Spam channels are only exempt from the native spam rule, not mentions or scam keywords.
+            spam_exempt = [guild.get_channel(int(x)) for x in config.get("spam_channels", []) if str(x).isdigit()]
+            spam_exempt = list(dict.fromkeys(exempt_channels + [x for x in spam_exempt if x]))[:50]
     
             desired = [
                 ("PCE Managed Spam", discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.spam)),
@@ -1235,7 +1250,7 @@ async def automod_native_sync(interaction: discord.Interaction):
                         actions=actions,
                         enabled=True,
                         exempt_roles=exempt_roles,
-                        exempt_channels=exempt_channels,
+                        exempt_channels=spam_exempt if name == "PCE Managed Spam" else exempt_channels,
                         reason="PVPClub Empire managed native AutoMod synchronization",
                     )
                     changed.append("created " + name)
@@ -1247,7 +1262,7 @@ async def automod_native_sync(interaction: discord.Interaction):
                         actions=actions,
                         enabled=True,
                         exempt_roles=exempt_roles,
-                        exempt_channels=exempt_channels,
+                        exempt_channels=spam_exempt if name == "PCE Managed Spam" else exempt_channels,
                         reason="PVPClub Empire managed native AutoMod synchronization",
                     )
                     changed.append("updated " + name)
