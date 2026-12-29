@@ -5,6 +5,7 @@ import asyncio
 import json
 import sys
 import time
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock
@@ -38,6 +39,7 @@ def check_tier_selection() -> None:
         channel(10, "『🎮』-queues", tiers), channel(11, "『❓』-trivia", tiers), channel(12, "my-own-channel", tiers),
         channel(13, "test-someone", tests), channel(14, "『📁』-ticket-logs", logs), channel(15, "results", other),
         channel(16, "matchmaking", other), channel(17, "aaa", tiers), channel(18, "general", other),
+        channel(19, "『🚨』-antiadminabuse", tiers),
     ]
     names = ("HT1", "LT5", "Sword Tester", "Matchmaking Ping", "Admin", "HT6", "Tester")
     roles = [NS(name=n, managed=False) for n in names]
@@ -47,7 +49,7 @@ def check_tier_selection() -> None:
     assert {c.id for c in channels} == {10, 13, 14, 16}, channels
     assert {c.id for c in categories} == {1, 2, 3}
     assert {r.name for r in found} == {"HT1", "LT5", "Sword Tester", "Matchmaking Ping"}
-    assert {c.id for c in kept} == {11, 12, 17}
+    assert {c.id for c in kept} == {11, 12, 17, 19}
 
 
 def make_cog():
@@ -134,12 +136,70 @@ async def check_link() -> None:
     await runner.cleanup()
 
 
+async def check_chat() -> None:
+    cog, guild, _, _, _ = make_cog()
+    config = cog.smp_config(1)
+    config["chat_channel_id"] = 8
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id, channel.send = 8, AsyncMock()
+    hook = NS(send=AsyncMock(), user="bot", token="x")
+    channel.webhooks, channel.create_webhook = AsyncMock(return_value=[]), AsyncMock(return_value=hook)
+    channel.permissions_for.return_value = NS(manage_webhooks=True)
+    guild.get_channel = lambda i: channel if i == 8 else None
+    cog.bot.user = "bot"
+    runner, port = await serve(cog, 0)
+    task = asyncio.create_task(cog.post_game_chat())
+    steve = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+
+    def said(i, text, name="Notch"):
+        return {"id": i, "kind": "chat", "name": name, "uuid": steve, "text": text}
+
+    def discord_says(i, text):
+        author = NS(bot=False, id=1, display_name="Cool\nName")
+        return NS(guild=guild, author=author, channel=NS(id=8), content=text, clean_content=text, id=i, attachments=[], stickers=[])
+
+    async with aiohttp.ClientSession() as session:
+        async def sync(**extra):
+            stamp = str(int(time.time()))
+            body = json.dumps({"nonce": "n", "status": {"whitelist": True, "players": ["Notch"]}, "events": [], "results": [], **extra})
+            async with session.post(f"http://127.0.0.1:{port}/smp/sync", data=body,
+                                    headers={"X-SMP-Time": stamp, "X-SMP-Signature": smp.sign(SECRET, stamp, body)}) as r:
+                assert r.status == 200
+                return await r.json()
+
+        assert "chat" not in await sync()  # plugin 1.0.0
+        await cog.on_message(discord_says(1, "too early"))
+        lines = [said("a", "hi @everyone"), said("b", "join 95.1.2.3:19093 or x.serverprism.online"),
+                 {"id": "c", "kind": "join", "name": "Notch"}, said("d", "x", name="bad name!"),
+                 {"id": "e", "kind": "death", "name": "Notch", "text": "Notch fell"}]
+        assert (await sync(chat=lines))["chat"] == []
+        await sync(chat=lines)  # a repeated call must not post twice
+        await asyncio.sleep(0.6)
+        hook.send.assert_awaited_once()
+        assert hook.send.await_args.args[0] == "hi @everyone\njoin [hidden] or [hidden]"
+        assert hook.send.await_args.kwargs["username"] == "Notch"
+        assert hook.send.await_args.kwargs["allowed_mentions"].everyone is False
+        channel.send.assert_awaited_once()
+        assert channel.send.await_args.args[0] == "🟢 **Notch** joined the server\n💀 Notch fell"
+
+        for i, text in ((2, "hello\nserver 1.2.3.4"), (3, "?online"), (4, "deleted by automod")):
+            await cog.on_message(discord_says(i, text))
+        await cog.on_raw_message_delete(NS(guild_id=1, message_id=4))
+        assert (await sync(chat=[]))["chat"] == [{"name": "Cool Name", "text": "hello server [hidden]"}]
+        assert (await sync(chat=[]))["chat"] == []
+        config["ip"] = "play.example.com"
+        assert smp.hide_address("1.2.3.4", config) == "1.2.3.4"
+    task.cancel()
+    await runner.cleanup()
+
+
 async def main() -> None:
     check_tier_selection()
     for kind in ("start", "dimension_soon", "dimension_open", "boss_soon", "boss_open", "event"):
         assert smp.announcement_text({"type": kind, "name": "X", "at": 1})
     assert smp.announcement_text({"type": "other"}) is None
     await check_link()
+    await check_chat()
     print("SMP checks passed.")
 
 
@@ -147,9 +207,17 @@ async def serve_for_plugin(port: int, seconds: int) -> None:
     """Lets the Minecraft plugin be tested against this code: check_smp.py --serve PORT SECONDS"""
     cog, guild, channel, _, _ = make_cog()
     await cog.on_message(message(guild, 21, "Notch"))
+    cog.smp_config(1)["chat_channel_id"] = 8
+    cog.post_line = AsyncMock()
+    cog.to_game[1] = deque([{"id": 1, "name": "Tester", "text": text, "time": time.time() + seconds}
+                            for text in ("hello from discord", "§cno colours <red>or tags", *sys.argv[4:])])
+    task = asyncio.create_task(cog.post_game_chat())
     runner, _ = await serve(cog, port)
     await asyncio.sleep(seconds)
+    task.cancel()
     print(json.dumps({"titles": [c.kwargs["embed"].title for c in channel.send.await_args_list],
+                      "chat": [c.args[1:] for c in cog.post_line.await_args_list],
+                      "players": cog.last_sync.get(1, {}).get("players"),
                       "whitelist": cog.smp_config(1)["whitelist"]["21"]["state"]}, ensure_ascii=False))
     await runner.cleanup()
 

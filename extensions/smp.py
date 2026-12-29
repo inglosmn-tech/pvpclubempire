@@ -9,6 +9,7 @@ import logging
 import re
 import secrets
 import time
+from collections import deque
 
 import aiohttp
 import discord
@@ -28,10 +29,12 @@ SMP_TEXT_CHANNELS = (
     ("media", "『📸』 smp-media", False),
 )
 SMP_VOICE_CHANNEL = "『🔊』 SMP Voice"
-ADMIN_ABUSE_CHANNEL = "aaa"
+ADMIN_ABUSE_CHANNELS = {"aaa", "antiadminabuse"}
 PING_ROLE_NAME = "SMP Ping"
 USERNAME = re.compile(r"[A-Za-z0-9_]{3,16}")
 MAX_CLOCK_SKEW = 300
+CHAT_LIMIT = 256
+SERVER_ADDRESS = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b(?::\d{1,5})?|\b[\w-]+\.serverprism\.online\b(?::\d{1,5})?", re.I)
 WAITING, ADDED, FAILED = "⏳", "✅", "❌"
 
 TIER_ROLE_NAMES = {f"{prefix}{number}".casefold() for prefix in ("HT", "LT") for number in range(1, 6)}
@@ -79,7 +82,7 @@ def find_tier_items(guild: discord.Guild, config: dict):
     trivia_id = config.get("trivia_channel_id")
 
     def protected(channel) -> bool:
-        return channel.id == trivia_id or channel_key(channel.name) in {"trivia", ADMIN_ABUSE_CHANNEL}
+        return channel.id == trivia_id or channel_key(channel.name) in ADMIN_ABUSE_CHANNELS | {"trivia"}
 
     categories = [c for c in guild.categories
                   if plain_name(c.name) in TIER_CATEGORIES | TIER_SESSION_CATEGORIES | TIER_LOG_CATEGORIES]
@@ -145,6 +148,39 @@ def announcement_text(event: dict) -> tuple[str, str] | None:
     return None
 
 
+def hide_address(text: str, config: dict) -> str:
+    """Mask server addresses in linked chat for as long as the IP isn't public."""
+    return text if config.get("ip", UNKNOWN_IP) != UNKNOWN_IP else SERVER_ADDRESS.sub("[hidden]", text)
+
+
+def chat_line(item: dict, config: dict) -> tuple[str, str | None, str] | None:
+    """(player, uuid or None, text) for something that happened in-game. Only chat carries a uuid."""
+    name, text = str(item.get("name") or ""), str(item.get("text") or "")
+    if not USERNAME.fullmatch(name):
+        return None
+    text = discord.utils.escape_markdown(hide_address(" ".join(text.split()), config)[:CHAT_LIMIT])
+    safe = discord.utils.escape_markdown(name)
+    kind = item.get("kind")
+    if kind == "chat":
+        uuid = str(item.get("uuid") or "").replace("-", "")
+        return (name, uuid, text) if text and re.fullmatch(r"[0-9a-f]{32}", uuid) else None
+    if kind == "join":
+        return name, None, f"🟢 **{safe}** joined the server"
+    if kind == "quit":
+        return name, None, f"🔴 **{safe}** left the server"
+    if kind == "death" and text:
+        return name, None, f"💀 {text}"
+    if kind == "advancement" and text:
+        return name, None, f"🏆 {text}"
+    return None
+
+
+def skip_sync_access_log(record: logging.LogRecord) -> bool:
+    """The plugin calls every two seconds; only log the calls that fail."""
+    line = record.getMessage()
+    return not ("/smp/sync" in line and '" 200 ' in line)
+
+
 class PingRoleView(discord.ui.View):
     """Persistent button on every announcement, so the role can be claimed from any of them."""
 
@@ -207,9 +243,21 @@ class SMPCog(commands.Cog):
         self.setup_lock = asyncio.Lock()
         self.sync_lock = asyncio.Lock()
         self.last_sync: dict[int, dict] = {}
+        self.to_game: dict[int, deque] = {}
+        self.seen_chat: dict[int, deque] = {}
+        self.from_game: asyncio.Queue = asyncio.Queue(maxsize=300)
+        self.webhooks: dict[int, discord.Webhook] = {}
+        self.chat_task: asyncio.Task | None = None
 
     async def cog_load(self):
         self.bot.add_view(PingRoleView(self))
+        logging.getLogger("aiohttp.access").addFilter(skip_sync_access_log)
+        self.chat_task = asyncio.create_task(self.post_game_chat())
+
+    async def cog_unload(self):
+        logging.getLogger("aiohttp.access").removeFilter(skip_sync_access_log)
+        if self.chat_task:
+            self.chat_task.cancel()
 
     def smp_config(self, guild_id: int) -> dict:
         return self.bot.store.data.setdefault("smp_config", {}).setdefault(str(guild_id), {})
@@ -241,7 +289,7 @@ class SMPCog(commands.Cog):
     @commands.has_guild_permissions(manage_guild=True)
     @commands.bot_has_guild_permissions(manage_channels=True, manage_roles=True)
     async def smpsetup(self, ctx: commands.Context):
-        """Create the SMP category and channels, and move the existing aaa channel into it."""
+        """Create the SMP category and channels, and move the existing antiadminabuse channel into it."""
         async with self.setup_lock:
             guild = ctx.guild
             reason = f"SMP setup by {ctx.author}"
@@ -283,17 +331,17 @@ class SMPCog(commands.Cog):
             lines.append(f"• {voice.mention}")
 
             matches = [c for c in guild.channels
-                       if not isinstance(c, discord.CategoryChannel) and channel_key(c.name) == ADMIN_ABUSE_CHANNEL]
+                       if not isinstance(c, discord.CategoryChannel) and channel_key(c.name) in ADMIN_ABUSE_CHANNELS]
             if len(matches) == 1:
                 if matches[0].category_id != category.id:
                     # Keeps the channel's own permissions, messages and name.
                     await matches[0].edit(category=category, reason=reason)
                 lines.append(f"• {matches[0].mention} (existing anti admin abuse channel)")
             elif matches:
-                lines.append("⚠️ I found more than one `aaa` channel, so I moved none of them: "
+                lines.append("⚠️ I found more than one `antiadminabuse` channel, so I moved none of them: "
                              + ", ".join(c.mention for c in matches))
             else:
-                lines.append("⚠️ I couldn't find a channel named `aaa`. Check its name and that I can see it, then run this again.")
+                lines.append("⚠️ I couldn't find a channel named `antiadminabuse`. Check its name and that I can see it, then run this again.")
 
             announcements = guild.get_channel(config["announcements_channel_id"])
             if not config.get("announcements_intro_id"):
@@ -379,6 +427,21 @@ class SMPCog(commands.Cog):
                         f"**Whitelisted through Discord:** {sum(e.get('state') == 'added' for e in entries)}\n"
                         f"**Waiting:** {sum(e.get('state') == 'pending' for e in entries)}", mention_author=False)
 
+    @commands.command(name="online")
+    @commands.guild_only()
+    @commands.cooldown(1, 5, commands.BucketType.user)
+    async def online(self, ctx: commands.Context):
+        """Show who is on the Minecraft server."""
+        last = self.last_sync.get(ctx.guild.id)
+        if last is None or time.time() - last["time"] > 30:
+            await ctx.reply("The Minecraft server is offline right now.", mention_author=False)
+            return
+        names = last["players"]
+        text = f"🟢 **{len(names)} online**"
+        if names:
+            text += "\n" + ", ".join(discord.utils.escape_markdown(n) for n in names[:60])
+        await ctx.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+
     def register_web_routes(self, app: web.Application):
         app.router.add_post("/smp/sync", self.web_sync)
 
@@ -403,12 +466,16 @@ class SMPCog(commands.Cog):
             payload = json.loads(body)
             nonce, events, results = str(payload["nonce"]), list(payload["events"]), list(payload["results"])
             status = dict(payload["status"])
+            # Missing in plugin 1.0.0, which has no chat link.
+            chat = [c for c in payload["chat"] if isinstance(c, dict)][:50] if "chat" in payload else None
+            players = [str(n)[:16] for n in status.get("players") or []][:200]
         except (ValueError, KeyError, TypeError):
             return web.json_response({"error": "bad request"}, status=400)
         guild = self.bot.get_guild(guild_id)
         if guild is None:
             return web.json_response({"error": "not ready"}, status=503)
-        self.last_sync[guild_id] = {"time": time.time(), "whitelist_on": bool(status.get("whitelist"))}
+        self.last_sync[guild_id] = {"time": time.time(), "whitelist_on": bool(status.get("whitelist")),
+                                    "players": players, "chat": chat is not None}
         async with self.sync_lock:
             accepted = [e["key"] for e in events[:20]
                         if isinstance(e, dict) and isinstance(e.get("key"), str) and await self.announce(guild, e)]
@@ -417,7 +484,12 @@ class SMPCog(commands.Cog):
             work = [{"id": e["task"], "action": "add", "name": e["name"], "uuid": e["uuid"]}
                     for e in config.get("whitelist", {}).values() if e.get("state") == "pending"]
             work += [{**e, "action": "remove"} for e in config.get("removals", [])]
-        reply = json.dumps({"nonce": nonce, "accepted": accepted, "whitelist": work[:50]})
+        answer = {"nonce": nonce, "accepted": accepted, "whitelist": work[:50]}
+        if chat is not None:
+            self.receive_game_chat(guild_id, chat)
+            waiting = self.to_game.pop(guild_id, ())
+            answer["chat"] = [{"name": m["name"], "text": m["text"]} for m in waiting if time.time() - m["time"] < 60]
+        reply = json.dumps(answer)
         return web.Response(text=reply, content_type="application/json", headers={"X-SMP-Signature": sign(secret, nonce, reply)})
 
     async def announce(self, guild: discord.Guild, event: dict) -> bool:
@@ -447,6 +519,97 @@ class SMPCog(commands.Cog):
         del seen[:-200]
         await self.bot.store.save()
         return True
+
+    # --- Chat link ---
+
+    def receive_game_chat(self, guild_id: int, items: list[dict]):
+        """Queue lines from the game. The plugin repeats a line until a call succeeds, so skip known ones."""
+        seen = self.seen_chat.setdefault(guild_id, deque(maxlen=500))
+        for item in items:
+            key = str(item.get("id"))[:64]
+            if key in seen:
+                continue
+            seen.append(key)
+            line = chat_line(item, self.smp_config(guild_id))
+            if line and not self.from_game.full():
+                self.from_game.put_nowait((guild_id, *line))
+
+    async def post_game_chat(self):
+        """Post game lines one by one; quick lines by the same player are joined to stay under Discord's limits."""
+        while True:
+            batch = [await self.from_game.get()]
+            await asyncio.sleep(0.3)
+            while not self.from_game.empty():
+                batch.append(self.from_game.get_nowait())
+            groups: list[list] = []
+            for guild_id, name, uuid, text in batch:
+                last = groups[-1] if groups else None
+                if last and last[0] == guild_id and last[2] == uuid and (uuid or not last[2]) and len(last[3]) + len(text) < 1800:
+                    last[3] += "\n" + text
+                else:
+                    groups.append([guild_id, name, uuid, text])
+            for group in groups:
+                try:
+                    await self.post_line(*group)
+                except Exception:
+                    log.exception("Could not post game chat")
+
+    async def post_line(self, guild_id: int, name: str, uuid: str | None, text: str):
+        guild = self.bot.get_guild(guild_id)
+        channel = guild.get_channel(int(self.smp_config(guild_id).get("chat_channel_id") or 0)) if guild else None
+        if not isinstance(channel, discord.TextChannel):
+            return
+        quiet = {"allowed_mentions": discord.AllowedMentions.none(), "suppress_embeds": True}
+        if uuid and channel.permissions_for(guild.me).manage_webhooks:
+            # Discord refuses these words in a webhook name.
+            shown = re.sub(r"(?i)discord|clyde", lambda m: m.group()[0] + "." + m.group()[1:], name)
+            for attempt in range(2):
+                try:
+                    hook = await self.chat_webhook(channel)
+                    await hook.send(text, username=shown, avatar_url=f"https://mc-heads.net/avatar/{uuid}/128", **quiet)
+                    return
+                except discord.NotFound:  # somebody deleted the webhook
+                    self.webhooks.pop(channel.id, None)
+                except discord.HTTPException:
+                    log.exception("Could not use the SMP chat webhook")
+                    break
+        if uuid:
+            text = "\n".join(f"**{discord.utils.escape_markdown(name)}**: {line}" for line in text.split("\n"))
+        await channel.send(text, **quiet)
+
+    async def chat_webhook(self, channel: discord.TextChannel) -> discord.Webhook:
+        hook = self.webhooks.get(channel.id)
+        if hook is None:
+            mine = [h for h in await channel.webhooks() if h.user == self.bot.user and h.token]
+            hook = mine[0] if mine else await channel.create_webhook(name="SMP chat", reason="Minecraft chat link")
+            self.webhooks[channel.id] = hook
+        return hook
+
+    def send_to_game(self, message: discord.Message, config: dict):
+        last = self.last_sync.get(message.guild.id)
+        if not last or not last["chat"] or time.time() - last["time"] > 30:
+            return
+        text = " ".join(message.clean_content.split())
+        if text.startswith(("?", "!", "/")):
+            return
+        text = hide_address(text, config)
+        if len(text) > CHAT_LIMIT:
+            text = text[:CHAT_LIMIT - 1] + "…"
+        if message.attachments:
+            text = f"{text} [file]".strip()
+        elif message.stickers and not text:
+            text = "[sticker]"
+        if text:
+            name = " ".join(hide_address(message.author.display_name, config).split())[:32]
+            self.to_game.setdefault(message.guild.id, deque(maxlen=30)).append(
+                {"id": message.id, "name": name, "text": text, "time": time.time()})
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent):
+        """Something automod removes right away should not reach the game."""
+        waiting = self.to_game.get(payload.guild_id)
+        if waiting:
+            self.to_game[payload.guild_id] = deque((m for m in waiting if m["id"] != payload.message_id), maxlen=30)
 
     # --- Whitelist channel ---
 
@@ -508,7 +671,12 @@ class SMPCog(commands.Cog):
         if message.guild is None or message.author.bot:
             return
         config = self.bot.store.data.get("smp_config", {}).get(str(message.guild.id))
-        if not config or message.channel.id != config.get("whitelist_channel_id"):
+        if not config:
+            return
+        if message.channel.id == config.get("chat_channel_id"):
+            self.send_to_game(message, config)
+            return
+        if message.channel.id != config.get("whitelist_channel_id"):
             return
         text = message.content.strip()
         if text.startswith(("?", "!")):

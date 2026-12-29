@@ -78,7 +78,9 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `?setmodlog #mod-logs` — configure moderation/AutoMod logs.
 - `?ticketsetup` — create the ticket panel.
 - `?eventsetup #events` — configure events and the Event Ping opt-in panel.
-- `?smpsetup` — create the Minecraft SMP category, channels and the claimable `SMP Ping` role, and move the existing `aaa` (anti admin abuse) channel into it. Safe to run again.
+- `?online` — show who is on the Minecraft server.
+- `smp-chat` is linked with the in-game chat both ways (plugin 1.1.0 or newer). Server addresses are masked until `?smpip` makes the IP public. Player heads need the *Manage Webhooks* permission.
+- `?smpsetup` — create the Minecraft SMP category, channels and the claimable `SMP Ping` role, and move the existing `antiadminabuse` channel into it. Safe to run again.
 - `?smpip <ip>` — set the server IP shown in `#smp-ip`. Shows `???` until it is set.
 - `?smplink` — administrator-only. DMs the code that connects the Minecraft server; run it in the server console. Needs the IngloSMPDiscord plugin.
 - `?smpstatus` — check the connection with the Minecraft server and the whitelist counts.
