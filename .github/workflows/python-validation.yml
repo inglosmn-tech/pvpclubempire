@@ -1,9 +1,8 @@
-name: Python and website validation
+name: Python validation
 on:
   push:
     branches:
       - main
-      - feature/spam-tiers-site-upgrade
   pull_request:
 jobs:
   validate:
@@ -13,9 +12,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
       - name: Install Python requirements
         run: python -m pip install -r requirements.txt
       - name: Compile bot and extensions
@@ -24,7 +20,5 @@ jobs:
         run: python scripts/check_security_upgrade.py
       - name: Verify removed voice moderation/music extension
         run: python scripts/check_no_voice_music.py
-      - name: Check embedded website JavaScript
-        run: |
-          python scripts/check_website_js.py main.py /tmp/pvpclubtiers-inline.js
-          node --check /tmp/pvpclubtiers-inline.js
+      - name: Check SMP channels, whitelist and plugin link
+        run: python scripts/check_smp.py

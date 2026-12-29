@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import discord
 
-from extensions import automod, community, leveling, pvpclubtiers, security
+from extensions import automod, community, fun, leveling, security, smp, trivia
 
 
 def main() -> None:
@@ -77,7 +77,7 @@ def main() -> None:
     # Ensure the existing extension modules still import alongside new code.
     assert community.CommunityCog
     assert leveling.LevelingCog
-    assert pvpclubtiers.PvPClubTiersCog
+    assert trivia.TriviaCog and fun.FunCog and smp.SMPCog
     assert automod.AutoModCog
     assert security.SecurityCog
     print("Discord API, command-group, duration and arithmetic smoke checks passed.")

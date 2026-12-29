@@ -40,10 +40,6 @@ PINK = 0xFF9CEE
 CYAN = 0x55DDFB
 GREEN = 0x57D69A
 RED = 0xFF647C
-MCTIERS_API_BASE = "https://mctiers.net/api/v2"
-MCTIERS_PROFILE_CACHE_SECONDS = 60
-MCTIERS_MODES_CACHE_SECONDS = 3600
-TIER_WATCH_POLL_SECONDS = 180
 EVENT_PING_ROLE_NAME = "Event Ping"
 
 logging.basicConfig(
@@ -58,8 +54,8 @@ def default_data() -> dict[str, Any]:
         "meows": {}, "meow_streaks": {}, "levels": {}, "birthdays": {},
         "ticket_counter": 0, "pets": {}, "giveaways": {}, "polls": {},
         "warnings": {}, "modlog_channels": {}, "logs_channels": {},
-        "event_settings": {}, "events": {}, "tier_watch_channels": {},
-        "tier_watchlists": {}, "automod_settings": {}, "automod_config": {},
+        "event_settings": {}, "events": {}, "smp_config": {},
+        "automod_settings": {}, "automod_config": {},
         "bot_approval_channels": {}, "raid_config": {},
         "automod_strikes": {}, "automod_spam_events": {}, "meow_role_config": {}, "suggestion_channels": {},
         "welcome_channels": {}, "autoroles": {}, "birthday_channels": {},
@@ -791,7 +787,7 @@ async def get_json(session: aiohttp.ClientSession, url: str, *, timeout: int = 8
 
 
 async def get_mojang_profile(session: aiohttp.ClientSession, username: str):
-    """Mojang lookup used by /mcskin only; MCTiers lookups use MCTiers directly."""
+    """Mojang lookup used by /mcskin."""
     username = clean_username(username)
     data = await get_json(
         session, f"https://api.mojang.com/users/profiles/minecraft/{quote(username)}"
@@ -805,67 +801,7 @@ async def get_mojang_profile(session: aiohttp.ClientSession, username: str):
     return {"name": data["name"], "id": raw, "uuid_dashed": dashed}
 
 
-class MCTiersAPIError(Exception):
-    """Base error for documented MCTiers API failures and malformed responses."""
-
-
-class MCTiersPlayerNotFound(MCTiersAPIError):
-    pass
-
-
-class MCTiersRateLimited(MCTiersAPIError):
-    def __init__(self, retry_after: float | None = None):
-        self.retry_after = retry_after
-        super().__init__("The MCTiers API rate limit was reached.")
-
-
-class MCTiersBadRequest(MCTiersAPIError):
-    pass
-
-
-class MCTiersUnavailable(MCTiersAPIError):
-    pass
-
-
-class MCTiersUnexpectedResponse(MCTiersAPIError):
-    pass
-
-
-def _api_profile_is_valid(payload: Any) -> bool:
-    """Validate the documented v2 profile shape without guessing field aliases."""
-    if not isinstance(payload, dict):
-        return False
-    if not isinstance(payload.get("name"), str) or not payload["name"].strip():
-        return False
-    rankings = payload.get("rankings")
-    if rankings is None:
-        return True
-    if not isinstance(rankings, dict):
-        return False
-    return all(isinstance(slug, str) and isinstance(item, dict)
-               for slug, item in rankings.items())
-
-
-def mctiers_tier_code(tier: Any, pos: Any) -> str:
-    """Format the documented tier + pos fields as HT/LT when their values are valid."""
-    if not isinstance(tier, int) or isinstance(tier, bool):
-        return "Not available"
-    # MCTiers' pos values are 0 for High Tier and 1 for Low Tier.
-    prefix = {0: "HT", 1: "LT"}.get(pos)
-    if prefix is None:
-        return f"Tier {tier} (pos {pos})" if pos is not None else "Not available"
-    return f"{prefix}{tier}"
-
-
-def mctiers_display_value(value: Any) -> str:
-    if value is None or value == "":
-        return "Not available"
-    if isinstance(value, bool):
-        return "Yes" if value else "No"
-    return str(value)
-
-
-PVPCLUBTIERS_PAGE = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<meta name=\"theme-color\" content=\"#0b0d10\">\n<title>PvPClubTiers — EU Competitive Ladder</title>\n<meta name=\"description\" content=\"The EU mcpvp.club competitive ladder. Player tiers, duel ratings, records and test results.\">\n<style>\n@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700;800;900&display=swap');\n:root{color-scheme:dark;--bg:#0b0d10;--surface:#11151b;--surface2:#171d25;--line:#252d36;--line2:#333d49;--ink:#eef1ec;--muted:#89938f;--soft:#b6c0b9;--accent:#d5f36b;--accent2:#a6c74d;--green:#72d6a2;--red:#ec8a83;--mono:'DM Mono',monospace}\n*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,sans-serif;font-size:13px;line-height:1.55}\na{color:inherit;text-decoration:none}button,input{font:inherit}button{cursor:pointer}.shell{max-width:1250px;margin:auto;padding:0 28px}\n.topbar{height:68px;border-bottom:1px solid var(--line);display:flex;align-items:center;position:sticky;top:0;z-index:20;background:#0b0d10f2;backdrop-filter:blur(15px)}\n.nav{height:100%;display:flex;align-items:center;gap:34px}.brand{display:flex;align-items:center;gap:10px;min-width:190px}.brand-mark{width:31px;height:31px;background:var(--accent);color:#10140b;border-radius:4px;display:grid;place-items:center;font-size:17px;font-weight:900}.brand-text{font-size:13px;font-weight:900;letter-spacing:.11em}.brand-text small{display:block;color:var(--muted);font:8px var(--mono);letter-spacing:.18em;margin-top:1px}.navlinks{display:flex;align-items:center;gap:26px;height:100%}.navlinks a{height:100%;display:flex;align-items:center;border-bottom:2px solid transparent;color:var(--muted);font-size:11px;font-weight:700}.navlinks a:hover,.navlinks a.active{color:var(--ink);border-color:var(--accent)}\n.nav-right{margin-left:auto;display:flex;align-items:center;gap:10px}.search{position:relative;display:flex;align-items:center;width:240px;border:1px solid var(--line2);background:var(--surface);border-radius:5px;padding:0 10px}.search span{color:var(--muted);font:14px var(--mono)}.search input{width:100%;border:0;outline:0;background:none;color:var(--ink);padding:9px 8px;font-size:11px}.search input::placeholder{color:#68736e}.search-results{position:absolute;top:42px;left:0;right:0;background:var(--surface2);border:1px solid var(--line2);border-radius:5px;padding:5px;box-shadow:0 12px 35px #0009}.hidden{display:none!important}.search-result{display:flex;width:100%;align-items:center;gap:9px;padding:8px;border:0;background:transparent;color:var(--ink);text-align:left;border-radius:4px;font-size:11px}.search-result:hover{background:#252d36}.search-result small{margin-left:auto;color:var(--muted);font:9px var(--mono)}\nmain{padding-bottom:50px}.masthead{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;padding:48px 0 30px;border-bottom:1px solid var(--line)}.eyebrow{color:var(--accent);font:9px var(--mono);letter-spacing:.16em;text-transform:uppercase}.masthead h1{margin:10px 0 5px;font-size:clamp(34px,5vw,51px);line-height:1.04;letter-spacing:-.055em;font-weight:800}.masthead p{margin:0;color:var(--muted);font-size:12px}.server-tag{display:flex;align-items:center;gap:8px;color:var(--soft);font:9px var(--mono);letter-spacing:.08em;border:1px solid var(--line2);padding:9px 11px;border-radius:4px;white-space:nowrap}.server-dot{width:6px;height:6px;background:var(--green);border-radius:50%;box-shadow:0 0 9px #72d6a255}\n.metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:21px 0 37px;border:1px solid var(--line);border-radius:5px;background:var(--surface)}.metric{padding:15px 19px;border-right:1px solid var(--line)}.metric:last-child{border-right:0}.metric small{display:block;color:var(--muted);font:8px var(--mono);letter-spacing:.12em;text-transform:uppercase}.metric strong{display:block;margin-top:4px;font-size:23px;letter-spacing:-.04em;font-weight:800}.metric em{font-style:normal;color:var(--accent);font-size:10px;margin-left:5px}\n.section-title{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:14px}.section-title h2{margin:4px 0 0;font-size:20px;letter-spacing:-.035em}.section-title p{margin:3px 0 0;color:var(--muted);font-size:10px}.refresh{color:var(--muted);font:8px var(--mono);letter-spacing:.1em;text-transform:uppercase}\n.ladder{border:1px solid var(--line);border-radius:5px;overflow:hidden;background:var(--surface)}.ladder-head,.ladder-row{display:grid;grid-template-columns:54px minmax(165px,1.6fr) minmax(95px,.8fr) 90px 90px 115px;gap:10px;align-items:center;padding:12px 15px}.ladder-head{background:#151a21;border-bottom:1px solid var(--line);color:var(--muted);font:8px var(--mono);letter-spacing:.12em;text-transform:uppercase}.ladder-row{min-height:58px;border-bottom:1px solid #202730;cursor:pointer;transition:background .12s}.ladder-row:last-child{border-bottom:0}.ladder-row:hover{background:#1a2028}.rank{font:10px var(--mono);color:#7e8984}.rank.first{color:var(--accent)}.player-cell{display:flex;align-items:center;gap:10px;min-width:0}.avatar{width:29px;height:29px;border:1px solid var(--line2);border-radius:4px;image-rendering:pixelated;background:#202833;flex:none}.player-meta{min-width:0}.player-meta strong{display:block;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.player-meta small{display:block;color:var(--muted);font:8px var(--mono);margin-top:2px}.tier-chip{display:inline-flex;align-items:center;justify-content:center;min-width:35px;padding:4px 6px;border-radius:3px;border:1px solid transparent;font:9px var(--mono);font-weight:500}.t1{color:#f2d58d;background:#3d321e;border-color:#65502e}.t2{color:#a9c9ed;background:#1b3045;border-color:#345675}.t3{color:#91d8b1;background:#1d382b;border-color:#315a44}.t4{color:#c1c7d8;background:#292e3b;border-color:#41495a}.t5{color:#e0a7b4;background:#382831;border-color:#60414d}.points{font-size:11px;font-weight:800;font-variant-numeric:tabular-nums}.points small{font-size:8px;color:var(--muted);font-weight:500}.elo{font:10px var(--mono);color:var(--accent)}.record{font:9px var(--mono);color:var(--soft)}.mode-filters{display:flex;gap:5px;overflow-x:auto;padding-bottom:9px;scrollbar-width:thin}.filter{flex:none;padding:7px 10px;border:1px solid var(--line);background:var(--surface);border-radius:4px;color:var(--muted);font-size:9px;font-weight:700;white-space:nowrap}.filter:hover{border-color:var(--line2);color:var(--ink)}.filter.active{border-color:var(--accent2);background:#d5f36b12;color:var(--accent)}\n.lower{display:grid;grid-template-columns:1.15fr .85fr;gap:16px;margin-top:23px}.panel{border:1px solid var(--line);border-radius:5px;background:var(--surface);padding:18px;min-width:0}.panel h3{font-size:15px;margin:4px 0 0;letter-spacing:-.02em}.feed-row,.tester-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #202730}.feed-row:last-child,.tester-row:last-child{border:0}.feed-icon{width:26px;height:26px;border-radius:4px;background:#202833;color:var(--accent);display:grid;place-items:center;font:11px var(--mono);flex:none}.feed-copy{min-width:0}.feed-copy b{font-size:10px}.feed-copy small{display:block;color:var(--muted);font-size:9px;margin-top:2px}.feed-time{margin-left:auto;color:#748079;font:8px var(--mono);white-space:nowrap}.tester-rank{font:9px var(--mono);color:var(--muted);width:16px}.tester-mark{width:27px;height:27px;border-radius:4px;background:#252d37;color:var(--accent);display:grid;place-items:center;font-size:10px}.tester-name{font-size:10px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tester-total{margin-left:auto;color:var(--soft);font:9px var(--mono);white-space:nowrap}\n.compare{margin-top:16px}.compare-controls{display:grid;grid-template-columns:1fr auto 1fr auto;gap:8px;margin-top:14px}.compare-controls input{min-width:0;background:#0b0f14;border:1px solid var(--line2);border-radius:4px;padding:10px;color:var(--ink);font-size:10px;outline:none}.compare-controls input:focus{border-color:var(--accent2)}.vs{align-self:center;color:var(--muted);font:9px var(--mono)}.action{border:1px solid var(--accent);border-radius:4px;padding:9px 13px;background:var(--accent);color:#10150a;font-size:9px;font-weight:900}.action:hover{background:#e1ff81}.compare-table{margin-top:15px;display:grid;grid-template-columns:1fr 90px 1fr;gap:0;background:#0c1015;border:1px solid var(--line);border-radius:4px;overflow:hidden}.compare-table div{padding:8px;text-align:center;border-bottom:1px solid #202730;font-size:9px}.compare-table div:nth-child(3n+2){color:var(--muted);font:8px var(--mono);text-transform:uppercase}\n.footer{padding:30px 0 12px;text-align:center;color:#626d67;font:8px var(--mono);letter-spacing:.13em}\n.modal{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:20px}.backdrop{position:absolute;inset:0;background:#050709e8;backdrop-filter:blur(5px)}.profile{position:relative;width:min(720px,100%);max-height:90vh;overflow-y:auto;background:#121821;border:1px solid #3a4652;border-radius:7px;padding:24px;box-shadow:0 24px 90px #000b}.close{position:absolute;right:13px;top:9px;border:0;background:none;color:var(--muted);font-size:24px}.profile-head{display:flex;align-items:center;gap:17px;padding:3px 0 18px;border-bottom:1px solid var(--line)}.profile-avatar{width:64px;height:64px;border:1px solid var(--line2);border-radius:5px;image-rendering:pixelated}.profile-head h2{font-size:22px;margin:3px 0}.profile-stats{display:flex;flex-wrap:wrap;gap:20px;margin-top:8px}.profile-stats div{display:flex;flex-direction:column}.profile-stats b{font-size:13px}.profile-stats small{font:8px var(--mono);color:var(--muted);margin-top:2px}.profile h4{margin:18px 0 9px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}.mode-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.mode-item{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:8px 9px;background:#0d1218;border:1px solid #222b35;border-radius:4px}.mode-item span{font-size:9px;color:var(--soft)}.history-row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #242d37;color:var(--soft);font-size:9px}.history-row time{color:var(--muted);font:8px var(--mono);white-space:nowrap}.profile-chart{display:flex;align-items:flex-end;gap:8px;height:80px;padding:9px;background:#0d1218;border:1px solid #222b35;border-radius:4px}.chart-col{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:5px;min-width:0}.chart-bar{width:100%;max-width:25px;min-height:2px;background:var(--accent2);border-radius:2px 2px 0 0}.chart-col small{font:7px var(--mono);color:var(--muted)}\n@media(max-width:850px){.shell{padding:0 18px}.nav{gap:16px}.navlinks{gap:15px}.brand{min-width:auto}.lower{grid-template-columns:1fr}.ladder-head,.ladder-row{grid-template-columns:36px minmax(120px,1.4fr) 85px 76px 80px;gap:7px}.ladder-head>*:nth-child(3),.ladder-row>*:nth-child(3){display:none}.record{font-size:8px}}\n@media(max-width:560px){.topbar{height:auto;min-height:62px}.nav{flex-wrap:wrap;padding:10px 0;gap:9px}.brand{width:100%}.navlinks{height:28px;gap:20px}.navlinks a{font-size:9px}.nav-right{width:100%;margin-left:0}.search{width:100%}.masthead{padding:33px 0 22px;align-items:flex-start;flex-direction:column}.masthead h1{font-size:38px}.server-tag{display:none}.metrics{grid-template-columns:repeat(2,1fr);margin-bottom:27px}.metric{padding:12px 14px;border-bottom:1px solid var(--line)}.metric:nth-child(2){border-right:0}.metric:nth-child(3),.metric:nth-child(4){border-bottom:0}.metric strong{font-size:21px}.section-title{align-items:flex-start}.ladder-head{display:none}.ladder-row{grid-template-columns:27px minmax(0,1fr) 66px 70px;gap:5px;padding:10px 9px}.ladder-row>*:nth-child(5){display:none}.ladder-row .tier-cell{grid-column:2/-1;display:flex!important;gap:4px;flex-wrap:wrap}.tier-chip{min-width:30px;padding:3px 5px;font-size:8px}.player-meta strong{font-size:10px}.player-meta small{font-size:7px}.avatar{width:25px;height:25px}.points{font-size:9px}.elo{font-size:8px}.compare-controls{grid-template-columns:1fr auto 1fr}.compare-controls .action{grid-column:1/-1}.mode-grid{grid-template-columns:repeat(2,1fr)}.profile{padding:16px}.profile-stats{gap:12px}.profile-head h2{font-size:18px}}\n</style>\n</head>\n<body>\n<header class=\"topbar\"><div class=\"shell nav\">\n<a class=\"brand\" href=\"/\"><span class=\"brand-mark\">P</span><span class=\"brand-text\">PVPCLUBTIERS<small>EU COMPETITIVE LADDER</small></span></a>\n<nav class=\"navlinks\"><a class=\"active\" href=\"#rankings\">Rankings</a><a href=\"#results\">Results</a><a href=\"#testers\">Testers</a></nav>\n<div class=\"nav-right\"><div class=\"search\"><span>⌕</span><input id=\"search\" placeholder=\"Find a Minecraft player…\" autocomplete=\"off\"><div id=\"search-results\" class=\"search-results hidden\"></div></div></div>\n</div></header>\n<main class=\"shell\">\n<section class=\"masthead\"><div><div class=\"eyebrow\">EU REGION / MCPVP.CLUB</div><h1>The competitive ladder.</h1><p>Official player tiers, duel ratings and test activity.</p></div><div class=\"server-tag\"><span class=\"server-dot\"></span> DATA CONNECTED</div></section>\n<section class=\"metrics\">\n<div class=\"metric\"><small>Registered players</small><strong id=\"metric-players\">—</strong></div>\n<div class=\"metric\"><small>Tier tests recorded</small><strong id=\"metric-tests\">—</strong></div>\n<div class=\"metric\"><small>Gamemodes</small><strong>9</strong><em>EU</em></div>\n<div class=\"metric\"><small>Tier levels</small><strong>10</strong><em>HT1 → LT5</em></div>\n</section>\n<section id=\"rankings\">\n<div class=\"section-title\"><div><div class=\"eyebrow\">01 / PLAYER RANKINGS</div><h2>Leaderboard</h2><p>Overall rankings use combined tier points. Mode rankings use that mode's tier.</p></div><div class=\"refresh\" id=\"updated\">Refreshing every 15 minutes</div></div>\n<div id=\"filters\" class=\"mode-filters\"></div>\n<div class=\"ladder\">\n<div class=\"ladder-head\"><span>Rank</span><span>Player</span><span>Best tier</span><span>Points</span><span>ELO</span><span>Record</span></div>\n<div id=\"board\"><div class=\"empty\">Loading ladder…</div></div>\n</div>\n</section>\n<section class=\"lower\">\n<article class=\"panel\" id=\"results\"><div class=\"section-title\"><div><div class=\"eyebrow\">02 / LATEST CHANGES</div><h3>Recent results</h3></div><span class=\"refresh\">TESTS & DUELS</span></div><div id=\"activity\"><div class=\"empty\">Loading results…</div></div></article>\n<article class=\"panel\" id=\"testers\"><div class=\"section-title\"><div><div class=\"eyebrow\">03 / TESTING TEAM</div><h3>Top testers</h3></div></div><div id=\"tester-list\"><div class=\"empty\">Loading testers…</div></div></article>\n</section>\n<section class=\"panel compare\"><div class=\"section-title\"><div><div class=\"eyebrow\">04 / HEAD TO HEAD</div><h3>Compare players</h3><p>Compare tiers across all nine gamemodes.</p></div></div>\n<div class=\"compare-controls\"><input id=\"compare-a\" placeholder=\"First Minecraft IGN\"><span class=\"vs\">VS</span><input id=\"compare-b\" placeholder=\"Second Minecraft IGN\"><button class=\"action\" id=\"compare-btn\">COMPARE</button></div><div id=\"compare-result\"></div></section>\n<footer class=\"footer\">PVPCLUBTIERS &nbsp; / &nbsp; EU ONLY &nbsp; / &nbsp; MCPVP.CLUB</footer>\n</main>\n<div id=\"profile-modal\" class=\"modal hidden\"><div class=\"backdrop\" data-close=\"1\"></div><article class=\"profile\"><button class=\"close\" data-close=\"1\">×</button><div id=\"profile-content\"></div></article></div>\n<script>\nvar $=function(id){return document.getElementById(id)};\nvar state={players:[],modes:[],mode:\"Overall\"};\nvar tierNames=[\"HT1\",\"LT1\",\"HT2\",\"LT2\",\"HT3\",\"LT3\",\"HT4\",\"LT4\",\"HT5\",\"LT5\"];\nvar tierPoints={HT1:60,LT1:45,HT2:30,LT2:20,HT3:10,LT3:6,HT4:4,LT4:3,HT5:2,LT5:1};\nfunction esc(value){return String(value===null||value===undefined?\"\":value).replace(/[&<>\"']/g,function(c){return {\"&\":\"&amp;\",\"<\":\"&lt;\",\">\":\"&gt;\",'\"':\"&quot;\",\"'\":\"&#39;\"}[c]})}\nfunction tierClass(t){return t&&t.endsWith(\"1\")?\"t1\":t&&t.endsWith(\"2\")?\"t2\":t&&t.endsWith(\"3\")?\"t3\":t&&t.endsWith(\"4\")?\"t4\":\"t5\"}\nfunction chip(t){return t?'<span class=\"tier-chip '+tierClass(t)+'\">'+esc(t)+'</span>':'<span class=\"tier-chip\">—</span>'}\nfunction avatar(ign,size){return \"https://mc-heads.net/avatar/\"+encodeURIComponent(ign)+\"/\"+(size||48)}\nfunction bestTier(p){var found=Object.entries(p.tiers||{}).filter(function(x){return state.modes.indexOf(x[0])>=0&&tierNames.indexOf(x[1])>=0});found.sort(function(a,b){return tierNames.indexOf(a[1])-tierNames.indexOf(b[1])});return found[0]||[null,null]}\nfunction playerPoints(p,mode){return mode===\"Overall\"?Number(p.totalPoints||0):Number(tierPoints[(p.tiers||{})[mode]]||0)}\nasync function getJson(url){var response=await fetch(url);var data=await response.json();if(!response.ok)throw Error(data.error||\"Could not load data\");return data}\nasync function refreshData(quiet){\n try{\n  var result=await Promise.all([getJson(\"/api/config\"),getJson(\"/api/players\"),getJson(\"/api/stats\"),getJson(\"/api/activity\"),getJson(\"/api/testers\")]);\n  state.modes=result[0].modes;state.players=result[1];\n  $(\"metric-players\").textContent=Number(result[2].players||0).toLocaleString();\n  $(\"metric-tests\").textContent=Number(result[2].tests||0).toLocaleString();\n  renderFilters();renderBoard();renderActivity(result[3]);renderTesters(result[4]);\n  $(\"updated\").textContent=\"UPDATED \"+new Date().toLocaleTimeString([], {hour:\"2-digit\",minute:\"2-digit\"});\n }catch(error){if(!quiet)$(\"board\").innerHTML='<div class=\"empty\">The ladder is temporarily unavailable. Please refresh.</div>';console.error(error)}\n}\nfunction renderFilters(){\n var modes=[\"Overall\"].concat(state.modes);\n $(\"filters\").innerHTML=modes.map(function(m){return '<button class=\"filter '+(state.mode===m?\"active\":\"\")+'\" data-mode=\"'+esc(m)+'\">'+esc(m)+'</button>'}).join(\"\");\n $(\"filters\").querySelectorAll(\"button\").forEach(function(button){button.onclick=function(){state.mode=button.dataset.mode;renderFilters();renderBoard()}})\n}\nfunction renderBoard(){\n var mode=state.mode;\n var rows=state.players.filter(function(p){return mode===\"Overall\"?bestTier(p)[1]!==null:!!(p.tiers||{})[mode]});\n rows.sort(function(a,b){\n  if(mode===\"Overall\"){var tierDiff=tierNames.indexOf(bestTier(a)[1]||\"LT5\")-tierNames.indexOf(bestTier(b)[1]||\"LT5\");return playerPoints(b,mode)-playerPoints(a,mode)||tierDiff||Number(b.elo||1000)-Number(a.elo||1000)||a.ign.localeCompare(b.ign);}\n  var at=a.tiers[mode],bt=b.tiers[mode];\n  return tierNames.indexOf(at)-tierNames.indexOf(bt)||playerPoints(b,mode)-playerPoints(a,mode)||Number(b.totalPoints||0)-Number(a.totalPoints||0);\n });\n if(!rows.length){$(\"board\").innerHTML='<div class=\"empty\">No ranked players in this category yet.</div>';return}\n $(\"board\").innerHTML=rows.slice(0,100).map(function(p,index){\n  var b=bestTier(p),modeTier=mode===\"Overall\"?b[1]:p.tiers[mode];\n  var record=Number(p.wins||0)+\"W / \"+Number(p.losses||0)+\"L\";\n  var tierHTML=mode===\"Overall\"?Object.entries(p.tiers||{}).filter(function(x){return state.modes.indexOf(x[0])>=0}).map(function(x){return chip(x[1])}).join(\"\"):chip(modeTier);\n  return '<div class=\"ladder-row\" data-player=\"'+esc(p.ign)+'\"><span class=\"rank '+(index===0?\"first\":\"\")+'\">'+String(index+1).padStart(2,\"0\")+'</span>'+\n   '<div class=\"player-cell\"><img class=\"avatar\" src=\"'+avatar(p.ign,48)+'\" loading=\"lazy\"><span class=\"player-meta\"><strong>'+esc(p.ign)+'</strong><small>EU / MCPVP.CLUB</small></span></div>'+\n   '<span>'+chip(modeTier)+'</span><span class=\"points\">'+playerPoints(p,mode).toLocaleString()+'<small> pts</small></span>'+\n   '<span class=\"elo\">'+Number(p.elo||1000).toLocaleString()+'</span><span class=\"record\">'+esc(record)+'</span>'+\n   '<div class=\"tier-cell hidden\">'+tierHTML+'</div></div>';\n }).join(\"\");\n $(\"board\").querySelectorAll(\"[data-player]\").forEach(function(row){row.onclick=function(){openProfile(row.dataset.player)}});\n}\nfunction relativeDate(value){if(!value)return \"\";var d=new Date(value);if(isNaN(d.getTime()))return \"\";return d.toLocaleDateString([], {day:\"2-digit\",month:\"short\"})}\nfunction renderActivity(rows){\n if(!rows||!rows.length){$(\"activity\").innerHTML='<div class=\"empty\">No recent results have been recorded.</div>';return}\n $(\"activity\").innerHTML=rows.slice(0,10).map(function(item){\n  var duel=item.type===\"duel-result\";\n  var title=duel?(item.playerIgn||\"Player\")+\" won a duel\":(item.playerIgn||\"Player\")+\" received a tier result\";\n  var detail=duel?(item.mode||\"\")+\" · \"+(item.newTier||\"\"):(item.mode||\"\")+\" · \"+(item.oldTier||\"Unranked\")+\" → \"+(item.newTier||\"\");\n  return '<div class=\"feed-row\"><span class=\"feed-icon\">'+(duel?\"VS\":\"↑\")+'</span><div class=\"feed-copy\"><b>'+esc(title)+'</b><small>'+esc(detail)+(item.details?\" · \"+esc(item.details):\"\")+'</small></div><time class=\"feed-time\">'+esc(relativeDate(item.createdAt))+'</time></div>';\n }).join(\"\");\n}\nfunction renderTesters(rows){\n if(!rows||!rows.length){$(\"tester-list\").innerHTML='<div class=\"empty\">No completed tests yet.</div>';return}\n $(\"tester-list\").innerHTML=rows.slice(0,10).map(function(t,index){\n  return '<div class=\"tester-row\"><span class=\"tester-rank\">'+String(index+1).padStart(2,\"0\")+'</span><span class=\"tester-mark\">T</span><span class=\"tester-name\">'+esc(t.name||(\"Tester \"+String(t.testerId).slice(-5)))+'</span><span class=\"tester-total\">'+Number(t.testsCompleted||0)+' TESTS</span></div>';\n }).join(\"\");\n}\nasync function openProfile(ign){\n try{\n  var p=await getJson(\"/api/players/\"+encodeURIComponent(ign));\n  var modes=state.modes.map(function(mode){return {mode:mode,tier:(p.tiers||{})[mode]||null}});\n  var history=p.history||[];\n  var best=bestTier(p);\n  var winRate=Number(p.winRate||0);\n  var chart=modes.map(function(item){\n   var points=tierPoints[item.tier]||0;\n   return '<div class=\"chart-col\"><div class=\"chart-bar\" style=\"height:'+Math.max(2,points/60*100)+'%\"></div><small>'+esc(item.mode.slice(0,5))+'</small></div>';\n  }).join(\"\");\n  $(\"profile-content\").innerHTML='<div class=\"profile-head\"><img class=\"profile-avatar\" src=\"'+avatar(p.ign,96)+'\"><div><div class=\"eyebrow\">PLAYER PROFILE / EU</div><h2>'+esc(p.ign)+'</h2><div class=\"profile-stats\">'+\n    '<div><b>#'+Number(p.rank||0)+'</b><small>OVERALL RANK</small></div><div><b>'+Number(p.totalPoints||0)+'</b><small>TIER POINTS</small></div>'+\n    '<div><b>'+Number(p.elo||1000)+'</b><small>ELO RATING</small></div><div><b>'+winRate.toFixed(1)+'%</b><small>WIN RATE</small></div></div></div></div>'+\n    '<h4>Gamemode tiers</h4><div class=\"mode-grid\">'+modes.map(function(item){return '<div class=\"mode-item\"><span>'+esc(item.mode)+'</span>'+chip(item.tier)+'</div>'}).join(\"\")+'</div>'+\n    '<h4>Tier points by mode</h4><div class=\"profile-chart\">'+chart+'</div><h4>Recent history</h4>'+\n    (history.length?history.map(function(h){return '<div class=\"history-row\"><span>'+esc(h.mode||\"\")+\" · \"+esc(h.oldTier||\"Unranked\")+\" → <b>\"+esc(h.newTier||\"\")+'</b></span><time>'+esc(relativeDate(h.createdAt))+'</time></div>'}).join(\"\"):'<div class=\"empty\">No tier changes recorded yet.</div>');\n  var duelSection=document.createElement(\"section\");\n  var duelHeading=document.createElement(\"h4\");duelHeading.textContent=\"Duel record & matchmaking\";duelSection.appendChild(duelHeading);\n  var duelRecord=document.createElement(\"div\");duelRecord.className=\"history-row\";\n  duelRecord.textContent=Number(p.wins||0)+\" wins / \"+Number(p.losses||0)+\" losses · \"+Number(p.duelsPlayed||0)+\" duels played · \"+winRate.toFixed(1)+\"% win rate\";\n  duelSection.appendChild(duelRecord);\n  var lossStreaks=p.duelLossStreaks||{};\n  var activeStreaks=state.modes.map(function(mode){\n   var key=mode.toLowerCase().replace(/[^a-z0-9]+/g,\"_\").replace(/^_+|_+$/g,\"\");\n   var count=Number(lossStreaks[key]||0);\n   return count>0?mode+\": \"+count+\"/2\":null;\n  }).filter(Boolean);\n  var streakRow=document.createElement(\"div\");streakRow.className=\"history-row\";\n  streakRow.textContent=activeStreaks.length?\"Current loss streaks: \"+activeStreaks.join(\" · \"):\"No active loss streaks.\";\n  duelSection.appendChild(streakRow);\n  var duelHistoryHeading=document.createElement(\"h4\");duelHistoryHeading.textContent=\"Recent duels\";duelSection.appendChild(duelHistoryHeading);\n  var duelHistory=p.duelHistory||[];\n  if(!duelHistory.length){\n   var noDuels=document.createElement(\"div\");noDuels.className=\"empty\";noDuels.textContent=\"No matchmaking duels completed yet.\";duelSection.appendChild(noDuels);\n  }else{\n   duelHistory.forEach(function(duel){\n    var row=document.createElement(\"div\");row.className=\"history-row\";\n    var change=duel.tierChange?\" · \"+duel.tierChange.old+\" → \"+duel.tierChange.new:\"\";\n    row.textContent=duel.result+\" · \"+duel.gamemode+\" vs \"+duel.opponent+change+\" · \"+relativeDate(duel.createdAt);\n    duelSection.appendChild(row);\n   });\n  }\n  $(\"profile-content\").appendChild(duelSection);\n  $(\"profile-modal\").classList.remove(\"hidden\");\n }catch(error){console.warn(error)}\n}\n$(\"profile-modal\").onclick=function(e){if(e.target.dataset.close)$(\"profile-modal\").classList.add(\"hidden\")};\nvar searchTimer=null;\n$(\"search\").oninput=function(){\n clearTimeout(searchTimer);var q=$(\"search\").value.trim();\n if(q.length<2){$(\"search-results\").classList.add(\"hidden\");return}\n searchTimer=setTimeout(async function(){\n  try{\n   var rows=await getJson(\"/api/players/search?q=\"+encodeURIComponent(q));\n   $(\"search-results\").innerHTML=rows.map(function(p){return '<button class=\"search-result\" data-search=\"'+esc(p.ign)+'\"><img class=\"avatar\" src=\"'+avatar(p.ign,32)+'\">'+esc(p.ign)+'<small>'+Number(p.totalPoints||0)+' PTS</small></button>'}).join(\"\")||'<div class=\"search-result\">No player found</div>';\n   $(\"search-results\").classList.remove(\"hidden\");\n   $(\"search-results\").querySelectorAll(\"[data-search]\").forEach(function(button){button.onclick=function(){$(\"search-results\").classList.add(\"hidden\");openProfile(button.dataset.search)}});\n  }catch(error){$(\"search-results\").classList.add(\"hidden\")}\n },180)\n};\ndocument.addEventListener(\"click\",function(e){if(!e.target.closest(\".search\"))$(\"search-results\").classList.add(\"hidden\")});\n$(\"compare-btn\").onclick=async function(){\n var a=$(\"compare-a\").value.trim(),b=$(\"compare-b\").value.trim();\n if(!a||!b)return;\n try{\n  var data=await getJson(\"/api/compare?a=\"+encodeURIComponent(a)+\"&b=\"+encodeURIComponent(b));\n  $(\"compare-result\").innerHTML='<div class=\"compare-table\"><div><b>'+esc(data.a.ign)+'</b></div><div>MODE</div><div><b>'+esc(data.b.ign)+'</b></div>'+\n   data.modes.map(function(mode){return '<div>'+chip((data.a.tiers||{})[mode])+'</div><div>'+esc(mode)+'</div><div>'+chip((data.b.tiers||{})[mode])+'</div>'}).join(\"\")+'</div>';\n }catch(error){$(\"compare-result\").innerHTML='<div class=\"empty\">Could not find both players. Check their Minecraft usernames.</div>'}\n};\nrefreshData(false);window.setInterval(function(){if(document.visibilityState==='visible')refreshData(true)},900000);\n</script></body></html>"
+HOME_PAGE = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>PVPClub Empire</title></head><body><h1>PVPClub Empire</h1><p>The Discord bot is online.</p></body></html>"
 
 
 class EmpireBot(commands.Bot):
@@ -882,10 +818,6 @@ class EmpireBot(commands.Bot):
         self.meow_webhooks: dict[int, discord.Webhook] = {}
         self.event_sticky_locks: dict[int, asyncio.Lock] = {}
         self.automod_recent_messages: dict[tuple[int, int], list[tuple[float, str]]] = {}
-        self.mctiers_profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
-        self.mctiers_profile_locks: dict[str, asyncio.Lock] = {}
-        self.mctiers_modes_cache: tuple[float, dict[str, str]] | None = None
-        self.mctiers_modes_lock = asyncio.Lock()
         self.started_at = time.time()
         self.web_runner: web.AppRunner | None = None
 
@@ -900,7 +832,7 @@ class EmpireBot(commands.Bot):
             log.info("Removed obsolete legacy tier and ELO data from persistent storage.")
         # New subsystems are loaded as extensions so moderation/community/leveling
         # stay separated from the existing bot core.
-        for extension in ("extensions.automod", "extensions.security", "extensions.community", "extensions.leveling", "extensions.pvpclubtiers", "extensions.fban"):
+        for extension in ("extensions.automod", "extensions.security", "extensions.community", "extensions.leveling", "extensions.trivia", "extensions.fun", "extensions.smp", "extensions.fban"):
             await self.load_extension(extension)
         await self.start_status_site()
         # Persistent views have stable custom IDs and no timeout.
@@ -915,106 +847,6 @@ class EmpireBot(commands.Bot):
         except discord.HTTPException:
             log.exception("Slash-command sync failed.")
         self.giveaway_watcher.start()
-        self.tier_watch_watcher.start()
-
-    async def _mctiers_get(self, route: str) -> Any:
-        """GET a route documented under https://mctiers.net/docs/v2."""
-        if not self.session or self.session.closed:
-            raise MCTiersUnavailable("The HTTP session is not ready.")
-        url = f"{MCTIERS_API_BASE}/{route.lstrip('/')}"
-        try:
-            async with self.session.get(
-                url,
-                headers={"Accept": "application/json"},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status == 404:
-                    raise MCTiersPlayerNotFound("No MCTiers profile was found for that username.")
-                if response.status == 429:
-                    retry_after_raw = response.headers.get("Retry-After")
-                    try:
-                        retry_after = float(retry_after_raw) if retry_after_raw else None
-                    except (TypeError, ValueError):
-                        retry_after = None
-                    raise MCTiersRateLimited(retry_after)
-                if response.status == 400:
-                    raise MCTiersBadRequest("MCTiers rejected the request as invalid.")
-                if response.status >= 500:
-                    raise MCTiersUnavailable(f"MCTiers returned HTTP {response.status}.")
-                if response.status != 200:
-                    raise MCTiersUnavailable(f"MCTiers returned HTTP {response.status}.")
-                try:
-                    return await response.json(content_type=None)
-                except (aiohttp.ContentTypeError, ValueError) as exc:
-                    raise MCTiersUnexpectedResponse("MCTiers did not return valid JSON.") from exc
-        except (MCTiersAPIError, asyncio.TimeoutError, aiohttp.ClientError):
-            raise
-
-    async def get_mctiers_profile(self, username: str) -> dict[str, Any]:
-        username = clean_username(username)
-        cache_key = username.casefold()
-        now = time.monotonic()
-        cached = self.mctiers_profile_cache.get(cache_key)
-        if cached and cached[0] > now:
-            return cached[1]
-
-        lock = self.mctiers_profile_locks.setdefault(cache_key, asyncio.Lock())
-        async with lock:
-            now = time.monotonic()
-            cached = self.mctiers_profile_cache.get(cache_key)
-            if cached and cached[0] > now:
-                return cached[1]
-
-            # Official documented username resolver: GET /profile/by-name/{name}.
-            payload = await self._mctiers_get(
-                f"profile/by-name/{quote(username, safe='')}"
-            )
-            if not _api_profile_is_valid(payload):
-                raise MCTiersUnexpectedResponse(
-                    "MCTiers returned a profile that does not match the documented v2 schema."
-                )
-
-            self.mctiers_profile_cache[cache_key] = (
-                time.monotonic() + MCTIERS_PROFILE_CACHE_SECONDS, payload
-            )
-            # Keep this simple in-memory cache bounded for long-running bot processes.
-            while len(self.mctiers_profile_cache) > 500:
-                self.mctiers_profile_cache.pop(next(iter(self.mctiers_profile_cache)))
-            while len(self.mctiers_profile_locks) > 500:
-                stale_key = next((
-                    key for key, old_lock in self.mctiers_profile_locks.items()
-                    if key != cache_key and not old_lock.locked()
-                ), None)
-                if stale_key is None:
-                    break
-                self.mctiers_profile_locks.pop(stale_key, None)
-            return payload
-
-    async def get_mctiers_gamemodes(self) -> dict[str, str]:
-        """Return official gamemode titles from GET /mode/list, with a 1-hour cache."""
-        now = time.monotonic()
-        if self.mctiers_modes_cache and self.mctiers_modes_cache[0] > now:
-            return self.mctiers_modes_cache[1]
-        async with self.mctiers_modes_lock:
-            now = time.monotonic()
-            if self.mctiers_modes_cache and self.mctiers_modes_cache[0] > now:
-                return self.mctiers_modes_cache[1]
-            payload = await self._mctiers_get("mode/list")
-            if not isinstance(payload, dict):
-                raise MCTiersUnexpectedResponse(
-                    "MCTiers returned an unexpected gamemode list."
-                )
-            names: dict[str, str] = {}
-            for slug, item in payload.items():
-                if not isinstance(slug, str) or not isinstance(item, dict):
-                    continue
-                title = item.get("title")
-                if isinstance(title, str) and title.strip():
-                    names[slug] = title.strip()
-            self.mctiers_modes_cache = (
-                time.monotonic() + MCTIERS_MODES_CACHE_SECONDS, names
-            )
-            return names
 
     async def get_meow_webhook(self, channel: discord.TextChannel) -> discord.Webhook:
         """Return the bot-owned meow webhook for a channel, creating it if needed."""
@@ -1037,9 +869,9 @@ class EmpireBot(commands.Bot):
         return webhook
 
     async def start_status_site(self):
-        """Serve the PvPClubTiers leaderboard; Render health endpoint remains available."""
+        """Serve a small status page and the /health endpoint."""
         async def homepage(request: web.Request):
-            return web.Response(text=PVPCLUBTIERS_PAGE, content_type="text/html")
+            return web.Response(text=HOME_PAGE, content_type="text/html")
 
         async def health(request: web.Request):
             return web.Response(text="ok", content_type="text/plain")
@@ -1082,15 +914,15 @@ class EmpireBot(commands.Bot):
         app = web.Application(middlewares=[bandwidth_saver])
         app.router.add_get("/", homepage)
         app.router.add_get("/health", health)
-        cog = self.get_cog("PvPClubTiersCog")
-        if cog:
-            cog.register_web_routes(app)
+        smp = self.get_cog("SMPCog")
+        if smp:
+            smp.register_web_routes(app)
         self.web_runner = web.AppRunner(app)
         await self.web_runner.setup()
         port = int(os.getenv("PORT", "10000"))
         site = web.TCPSite(self.web_runner, "0.0.0.0", port)
         await site.start()
-        log.info("PvPClubTiers website listening on 0.0.0.0:%s", port)
+        log.info("Status site listening on 0.0.0.0:%s", port)
 
 
     async def close(self):
@@ -1126,84 +958,6 @@ class EmpireBot(commands.Bot):
     @giveaway_watcher.before_loop
     async def before_giveaway_watcher(self):
         await self.wait_until_ready()
-
-    @tasks.loop(seconds=TIER_WATCH_POLL_SECONDS)
-    async def tier_watch_watcher(self):
-        """Poll watched MCTiers profiles and announce only documented profile changes."""
-        for guild_id_text, watchlist in list(self.store.data.get("tier_watchlists", {}).items()):
-            try:
-                guild_id = int(guild_id_text)
-            except (TypeError, ValueError):
-                continue
-            guild = self.get_guild(guild_id)
-            channel_id = self.store.data.get("tier_watch_channels", {}).get(guild_id_text)
-            channel = guild.get_channel(int(channel_id)) if guild and channel_id else None
-            if not guild or not isinstance(channel, discord.TextChannel) or not isinstance(watchlist, dict):
-                continue
-
-            for player_key, watch in list(watchlist.items()):
-                if not isinstance(watch, dict) or not isinstance(watch.get("username"), str):
-                    continue
-                try:
-                    profile = await self.get_mctiers_profile(watch["username"])
-                    await asyncio.sleep(1.0)
-                    current = snapshot_mctiers_rankings(profile.get("rankings", {}))
-                    previous = watch.get("snapshot", {})
-                    if not isinstance(previous, dict):
-                        previous = {}
-                    changes = tierwatch_deltas(previous, current)
-                    if not changes:
-                        # Refresh the snapshot to retain newly documented metadata without announcing it.
-                        if current != previous:
-                            watch["snapshot"] = current
-                            watch["username"] = profile.get("name", watch["username"])
-                            await self.store.save()
-                        continue
-
-                    try:
-                        mode_names = await self.get_mctiers_gamemodes()
-                    except (MCTiersAPIError, aiohttp.ClientError, asyncio.TimeoutError):
-                        mode_names = {}
-
-                    player_name = profile.get("name") or watch["username"]
-                    e = embed(f"🏆 MCTiers update • {player_name}",
-                              "A watched player's official MCTiers profile changed.", GREEN)
-                    e.set_footer(text="Official MCTiers API v2 • profile polling; not an instant test feed")
-                    for delta in changes[:20]:
-                        title = mode_names.get(delta["mode"], delta["mode"])
-                        old_item, new_item, kind = delta["old"], delta["new"], delta["kind"]
-                        old_value = mctiers_tier_code(old_item.get("tier"), old_item.get("pos")) if old_item else "Not available"
-                        new_value = mctiers_tier_code(new_item.get("tier"), new_item.get("pos")) if new_item else "Not available"
-                        label = "New tier added" if kind == "added" else ("Tier/test record updated" if kind == "attained" else "Tier changed")
-                        details = f"**Previous:** `{old_value}`\n**Current:** `{new_value}`"
-                        retired = new_item.get("retired") if new_item else None
-                        if retired is not None:
-                            details += f"\n**Retired:** {'Yes' if retired else 'No'}"
-                        e.add_field(name=f"{title} • {label}", value=details, inline=True)
-                    try:
-                        await channel.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
-                    except discord.HTTPException:
-                        log.exception("Could not post Tierwatch update for %s in guild %s", player_name, guild_id)
-                        continue
-
-                    watch["snapshot"] = current
-                    watch["username"] = player_name
-                    await self.store.save()
-                except MCTiersPlayerNotFound:
-                    await asyncio.sleep(1.0)
-                    log.info("Tierwatch profile no longer resolves: %s", watch.get("username"))
-                except MCTiersRateLimited:
-                    log.warning("MCTiers rate limit reached while polling Tierwatch; pausing this cycle.")
-                    return
-                except (MCTiersAPIError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                    log.warning("Tierwatch lookup failed for %s: %s", watch.get("username"), exc)
-                except Exception:
-                    log.exception("Unexpected Tierwatch error for %s", watch.get("username"))
-
-    @tier_watch_watcher.before_loop
-    async def before_tier_watch_watcher(self):
-        await self.wait_until_ready()
-
 
 bot = EmpireBot()
 
@@ -1497,24 +1251,6 @@ async def event(interaction: discord.Interaction, name_event: app_commands.Range
     await interaction.followup.send(f"🎉 Your event **{discord.utils.escape_markdown(name_event)}** was posted in {channel.mention} and the Event Ping role was mentioned.", ephemeral=True)
 
 
-@bot.command(name="tierwatchsetup")
-@commands.guild_only()
-@commands.has_guild_permissions(manage_guild=True)
-@commands.bot_has_guild_permissions(view_channel=True, send_messages=True, embed_links=True)
-async def tierwatchsetup(ctx: commands.Context, tier_announcements_channel: discord.TextChannel):
-    """Set the channel that receives official MCTiers watchlist change alerts."""
-    if ctx.guild is None:
-        return
-    bot_member = ctx.guild.me
-    perms = tier_announcements_channel.permissions_for(bot_member) if bot_member else None
-    if not perms or not perms.send_messages or not perms.embed_links:
-        await ctx.reply("I need Send Messages and Embed Links in that announcements channel.", mention_author=False)
-        return
-    bot.store.data.setdefault("tier_watch_channels", {})[str(ctx.guild.id)] = tier_announcements_channel.id
-    await bot.store.save()
-    await ctx.reply(f"✅ Official MCTiers watch announcements will be sent to {tier_announcements_channel.mention}.", mention_author=False)
-
-
 @eventsetup.error
 async def eventsetup_error(ctx: commands.Context, error: commands.CommandError):
     if isinstance(error, commands.MissingPermissions):
@@ -1526,105 +1262,6 @@ async def eventsetup_error(ctx: commands.Context, error: commands.CommandError):
     else:
         log.exception("?eventsetup failed", exc_info=error)
         await ctx.reply("I couldn't configure the event channel. Check my permissions and try again.", mention_author=False)
-
-
-@tierwatchsetup.error
-async def tierwatchsetup_error(ctx: commands.Context, error: commands.CommandError):
-    if isinstance(error, commands.MissingPermissions):
-        await ctx.reply("You need Manage Server to configure Tierwatch announcements.", mention_author=False)
-    elif isinstance(error, commands.BotMissingPermissions):
-        await ctx.reply("I need View Channel, Send Messages and Embed Links in that channel.", mention_author=False)
-    elif isinstance(error, commands.BadArgument):
-        await ctx.reply("Usage: `?tierwatchsetup #tier-announcements`", mention_author=False)
-    else:
-        log.exception("?tierwatchsetup failed", exc_info=error)
-        await ctx.reply("I couldn't configure the Tierwatch channel. Check my permissions and try again.", mention_author=False)
-
-
-@bot.tree.command(name="tierwatch", description="Add a Minecraft player to the official MCTiers change watchlist.")
-@app_commands.guild_only()
-@app_commands.describe(username="Minecraft username to watch")
-@app_commands.checks.cooldown(5, 60.0, key=lambda i: i.guild_id)
-async def tierwatch(interaction: discord.Interaction, username: str):
-    guild = interaction.guild
-    if guild is None:
-        await interaction.response.send_message("Tierwatch only works inside a server.", ephemeral=True)
-        return
-    if str(guild.id) not in bot.store.data.get("tier_watch_channels", {}):
-        await interaction.response.send_message("An administrator must first run `?tierwatchsetup #channel`.", ephemeral=True)
-        return
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        profile = await bot.get_mctiers_profile(username)
-    except ValueError as exc:
-        await interaction.followup.send(f"Invalid Minecraft username: {exc}", ephemeral=True)
-        return
-    except MCTiersPlayerNotFound:
-        await interaction.followup.send(f"No MCTiers profile was found for **{discord.utils.escape_markdown(username)}**.", ephemeral=True)
-        return
-    except (MCTiersAPIError, aiohttp.ClientError, asyncio.TimeoutError):
-        await interaction.followup.send("The official MCTiers API is temporarily unavailable. Try again later.", ephemeral=True)
-        return
-
-    canonical_name = str(profile.get("name", username))
-    uuid = profile.get("uuid")
-    key = str(uuid).casefold() if isinstance(uuid, str) and uuid else canonical_name.casefold()
-    watchlist = bot.store.data.setdefault("tier_watchlists", {}).setdefault(str(guild.id), {})
-    if key in watchlist:
-        await interaction.followup.send(f"**{canonical_name}** is already being watched in this server.", ephemeral=True)
-        return
-    if len(watchlist) >= 50:
-        await interaction.followup.send("This server has reached the 50-player Tierwatch limit.", ephemeral=True)
-        return
-    baseline = snapshot_mctiers_rankings(profile.get("rankings", {}))
-    watchlist[key] = {
-        "username": canonical_name,
-        "uuid": uuid if isinstance(uuid, str) else None,
-        "snapshot": baseline,
-        "added_by": interaction.user.id,
-        "added_at": int(time.time()),
-    }
-    await bot.store.save()
-    await interaction.followup.send(
-        f"✅ **{discord.utils.escape_markdown(canonical_name)}** is now on this server's Tierwatch list. "
-        "I saved their current official profile as the baseline, so only future changes will be announced.",
-        ephemeral=True,
-    )
-
-
-@bot.tree.command(name="tierunwatch", description="Remove a Minecraft player from this server's Tierwatch list.")
-@app_commands.guild_only()
-async def tierunwatch(interaction: discord.Interaction, username: str):
-    guild = interaction.guild
-    if guild is None:
-        await interaction.response.send_message("Tierwatch only works inside a server.", ephemeral=True)
-        return
-    watchlist = bot.store.data.get("tier_watchlists", {}).get(str(guild.id), {})
-    target = username.casefold()
-    match = next((key for key, item in watchlist.items()
-                  if key.casefold() == target or str(item.get("username", "")).casefold() == target
-                  or str(item.get("uuid", "")).casefold() == target), None)
-    if match is None:
-        await interaction.response.send_message("That player is not on this server's Tierwatch list.", ephemeral=True)
-        return
-    watchlist.pop(match, None)
-    await bot.store.save()
-    await interaction.response.send_message(f"Removed **{discord.utils.escape_markdown(username)}** from Tierwatch.", ephemeral=True)
-
-
-@bot.tree.command(name="tierwatchlist", description="Show this server's MCTiers Tierwatch list.")
-@app_commands.guild_only()
-async def tierwatchlist(interaction: discord.Interaction):
-    watchlist = bot.store.data.get("tier_watchlists", {}).get(str(interaction.guild_id), {})
-    if not watchlist:
-        await interaction.response.send_message("This server is not watching any MCTiers players yet.", ephemeral=True)
-        return
-    names = [str(item.get("username", "Unknown")) for item in watchlist.values() if isinstance(item, dict)]
-    await interaction.response.send_message(embed=embed("👀 MCTiers Tierwatch", "\n".join(f"• {discord.utils.escape_markdown(name)}" for name in names[:50]), CYAN), ephemeral=True)
-
-
-
-
 
 
 @bot.tree.command(name="howgay", description="Learn why the bot won't guess someone's sexuality.")
@@ -1835,7 +1472,7 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
 
 @bot.tree.command(name="vibe", description="See the bot's current mood.")
 async def vibe(interaction: discord.Interaction):
-    e = embed("PVPClub Empire • Server Overview", "Competitive Minecraft PvP\nCommunity events and player progression\nPlayer tiers, leveling and moderation tools\nA place to play, compete and connect.", CYAN)
+    e = embed("PVPClub Empire • Server Overview", "Competitive Minecraft PvP\nCommunity events and player progression\nPlayer leveling and moderation tools\nA place to play, compete and connect.", CYAN)
     await interaction.response.send_message(embed=e)
 
 
@@ -1993,158 +1630,6 @@ async def makemeow(interaction: discord.Interaction, user: discord.Member | None
 # MINECRAFT PROFILE / SKIN / STATUS
 # ---------------------------------------------------------------------------
 
-def build_mctiers_embed(
-    profile: dict[str, Any], mode_names: dict[str, str], *, detailed: bool
-) -> discord.Embed:
-    player_name = profile["name"]
-    e = embed(f"⚔️ {player_name} • MCTiers", color=CYAN)
-    e.set_footer(text="Official MCTiers API v2 • PVPClub Empire")
-
-    # Profile fields are read only from documented response properties.
-    uuid = profile.get("uuid")
-    e.add_field(name="Minecraft username", value=player_name, inline=True)
-    e.add_field(name="UUID", value=f"`{uuid}`" if isinstance(uuid, str) and uuid else "Not available", inline=False)
-    e.add_field(name="Region", value=mctiers_display_value(profile.get("region")), inline=True)
-    e.add_field(name="Overall points", value=mctiers_display_value(profile.get("points")), inline=True)
-
-    rankings = profile.get("rankings") or {}
-    lines: list[str] = []
-    for slug, ranking in rankings.items():
-        if not isinstance(ranking, dict):
-            continue
-        gamemode = mode_names.get(slug, slug)
-        current_pos = ranking.get("pos")
-        current_tier = mctiers_tier_code(ranking.get("tier"), current_pos)
-        position_name = {0: "High", 1: "Low"}.get(current_pos, "Not available")
-        if detailed:
-            peak_tier_value = ranking.get("peak_tier")
-            peak_pos_value = ranking.get("peak_pos")
-            peak_tier = (
-                mctiers_tier_code(peak_tier_value, peak_pos_value)
-                if peak_tier_value is not None else "Not available"
-            )
-            retired = mctiers_display_value(ranking.get("retired"))
-            lines.append(
-                f"**{gamemode}:** `{current_tier}` · Position: **{position_name}** "
-                f"· Peak: `{peak_tier}` · Retired: **{retired}**"
-            )
-        else:
-            lines.append(f"**{gamemode}:** `{current_tier}` · Position: **{position_name}**")
-
-    if not lines:
-        e.add_field(
-            name="Gamemode tiers",
-            value="No gamemode rankings were returned by the MCTiers API.",
-            inline=False,
-        )
-    else:
-        # Discord caps an embed at 6,000 aggregate characters and each field
-        # value at 1,024. Reserve room for the profile fields and a note about
-        # overflow, then include as many official rankings as will safely fit.
-        chunks: list[str] = []
-        included_count = 0
-        current_chunk = ""
-        tier_text_chars = 0
-        tier_text_budget = 4200
-        for line in lines:
-            separator = 1 if current_chunk else 0
-            added_chars = separator + len(line)
-            candidate = f"{current_chunk}\n{line}" if current_chunk else line
-            if len(candidate) > 1000:
-                if current_chunk:
-                    chunks.append(current_chunk)
-                    current_chunk = ""
-                separator = 0
-                candidate = line
-                added_chars = len(line)
-            if len(candidate) > 1000 or tier_text_chars + added_chars > tier_text_budget:
-                break
-            current_chunk = candidate
-            tier_text_chars += added_chars
-            included_count += 1
-        if current_chunk:
-            chunks.append(current_chunk)
-        for index, chunk in enumerate(chunks):
-            field_name = "Gamemode tiers" if index == 0 else "Gamemode tiers (continued)"
-            e.add_field(name=field_name, value=chunk, inline=False)
-        if included_count < len(lines):
-            e.add_field(
-                name="Additional gamemodes",
-                value=f"{len(lines) - included_count} additional entries were omitted to stay within Discord embed limits.",
-                inline=False,
-            )
-
-    # The official v2 documentation does not define a player-page URL format,
-    # nor does its overall-ranking example include a rank property. Do not invent either.
-    return e
-
-
-async def send_mctiers_lookup(
-    interaction: discord.Interaction, username: str, *, detailed: bool
-):
-    await interaction.response.defer(thinking=True)
-    try:
-        profile = await bot.get_mctiers_profile(username)
-    except ValueError as exc:
-        await interaction.followup.send(
-            embed=embed("Invalid Minecraft username", str(exc), RED), ephemeral=True
-        )
-        return
-    except MCTiersPlayerNotFound:
-        await interaction.followup.send(
-            embed=embed(
-                "MCTiers player not found",
-                f"No MCTiers profile was found for **{discord.utils.escape_markdown(username)}**.",
-                RED,
-            ),
-            ephemeral=True,
-        )
-        return
-    except MCTiersRateLimited as exc:
-        retry = (f" Try again in about {max(1, int(exc.retry_after))} seconds."
-                 if exc.retry_after is not None else " Please try again shortly.")
-        await interaction.followup.send(
-            embed=embed("MCTiers rate limit", "The official API is rate limiting requests." + retry, RED),
-            ephemeral=True,
-        )
-        return
-    except MCTiersBadRequest:
-        await interaction.followup.send(
-            embed=embed("Invalid MCTiers request", "MCTiers rejected the username or request. Check the username and try again.", RED),
-            ephemeral=True,
-        )
-        return
-    except (MCTiersAPIError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
-        log.warning("MCTiers lookup failed for %s: %s", username, exc)
-        await interaction.followup.send(
-            embed=embed(
-                "MCTiers temporarily unavailable",
-                "The official MCTiers API could not complete the lookup. Please try again later.",
-                RED,
-            ),
-            ephemeral=True,
-        )
-        return
-
-    try:
-        mode_names = await bot.get_mctiers_gamemodes()
-    except (MCTiersAPIError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
-        # Profile data is still genuine; fall back to the exact API slugs instead
-        # of inventing display names if the gamemode catalogue is unavailable.
-        log.warning("MCTiers gamemode catalogue unavailable: %s", exc)
-        mode_names = {}
-
-    result = build_mctiers_embed(profile, mode_names, detailed=detailed)
-    await interaction.followup.send(embed=result)
-
-
-@bot.tree.command(name="tier", description="Look up a Minecraft player's official MCTiers tiers.")
-@app_commands.describe(username="Minecraft username")
-async def tier(interaction: discord.Interaction, username: str):
-    await send_mctiers_lookup(interaction, username, detailed=True)
-
-
-
 @bot.tree.command(name="mcskin", description="Show Minecraft skin renders and profile links.")
 async def mcskin(interaction: discord.Interaction, username: str):
     await interaction.response.defer()
@@ -2261,11 +1746,9 @@ def channel_style_emoji(name: str) -> str:
         (("suggest", "idea"), "💡"),
         (("trivia", "quiz"), "❓"),
         (("queue",), "🎮"),
-        (("request-test", "request"), "📥"),
         (("result",), "✅"),
-        (("tier-activity", "activity"), "📈"),
-        (("matchmaking", "duel"), "⚔️"),
-        (("tier-info", "info"), "📜"),
+        (("activity",), "📈"),
+        (("info",), "📜"),
         (("leaderboard", "rank"), "📊"),
         (("tester", "application"), "🧪"),
         (("ticket-log", "mod-log", "server-log", "log"), "📁"),
@@ -2287,8 +1770,8 @@ def category_style_emoji(name: str) -> str:
         (("general", "community"), "💬"),
         (("log", "staff", "moderation"), "🛡️"),
         (("ticket", "support"), "🎫"),
-        (("queue", "matchmaking"), "🎮"),
-        (("pvpclubtiers", "tier", "testing"), "⚔️"),
+        (("queue", "games"), "🎮"),
+        (("smp", "minecraft"), "⛏️"),
         (("voice", "lounge"), "🔊"),
     ]
     for keywords, emoji in rules:
@@ -2581,44 +2064,6 @@ class AnnounceModal(discord.ui.Modal, title="PVPClub Empire Announcement"):
 @app_commands.checks.has_permissions(manage_guild=True)
 async def announce(interaction: discord.Interaction, channel: discord.TextChannel | None = None):
     await interaction.response.send_modal(AnnounceModal(channel or interaction.channel))
-
-
-def snapshot_mctiers_rankings(rankings: Any) -> dict[str, dict[str, Any]]:
-    """Keep only ranking fields documented by MCTiers v2 for change detection."""
-    if not isinstance(rankings, dict):
-        return {}
-    snapshot: dict[str, dict[str, Any]] = {}
-    for mode, item in rankings.items():
-        if not isinstance(mode, str) or not isinstance(item, dict):
-            continue
-        snapshot[mode] = {
-            field: item.get(field)
-            for field in ("tier", "pos", "peak_tier", "peak_pos", "attained", "retired")
-            if field in item
-        }
-    return snapshot
-
-
-def tierwatch_deltas(previous: dict[str, Any], current: dict[str, Any]) -> list[dict[str, Any]]:
-    changes: list[dict[str, Any]] = []
-    for mode, new_item in current.items():
-        if not isinstance(new_item, dict):
-            continue
-        old_item = previous.get(mode)
-        if not isinstance(old_item, dict):
-            changes.append({"mode": mode, "old": None, "new": new_item, "kind": "added"})
-            continue
-        tier_changed = any(old_item.get(field) != new_item.get(field)
-                           for field in ("tier", "pos", "peak_tier", "peak_pos", "retired"))
-        attained_changed = (
-            "attained" in old_item and "attained" in new_item
-            and old_item.get("attained") != new_item.get("attained")
-        )
-        if tier_changed:
-            changes.append({"mode": mode, "old": old_item, "new": new_item, "kind": "changed"})
-        elif attained_changed:
-            changes.append({"mode": mode, "old": old_item, "new": new_item, "kind": "attained"})
-    return changes
 
 
 # ---------------------------------------------------------------------------

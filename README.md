@@ -1,6 +1,6 @@
 # PVPClub Empire
 
-Existing `discord.py` bot updated with MCTiers lookups, persistent meow statistics, event and Tierwatch tools, community utilities, AutoMod, moderation and a XP and voice leveling system.
+Existing `discord.py` bot updated with persistent meow statistics, event tools, Minecraft SMP channels, trivia, community utilities, AutoMod, moderation and a XP and voice leveling system.
 
 ## Render deployment and automatic GitHub deploys
 
@@ -9,7 +9,7 @@ Existing `discord.py` bot updated with MCTiers lookups, persistent meow statisti
 - **Runtime:** Python 3.10 or newer
 - **Health check:** `/health`
 
-The bot starts its Discord connection, loads every cog in `extensions/`, and starts the PvPClubTiers website from `main.py`. The existing GitHub Actions workflow validates Python syntax, security helpers, removal of the old music/voice-moderation extension, and the embedded website JavaScript on pushes to `main`.
+The bot starts its Discord connection, loads every cog in `extensions/`, and starts a small status page from `main.py`. The existing GitHub Actions workflow validates Python syntax, security helpers and removal of the old music/voice-moderation extension on pushes to `main`.
 
 To deploy every GitHub update automatically, keep the Render Web Service connected to this repository (`inglosmn-tech/pvpclubempire`) and the `main` branch with **Auto-Deploy: On Commit**. Render Free web services can sleep after 15 minutes without inbound traffic; when that happens, the Discord Gateway connection disconnects. Free hosting therefore cannot guarantee uninterrupted 24/7 bot uptime. Do not use fake uptime pings to bypass Render's limits.
 
@@ -21,16 +21,14 @@ Keep the `extensions/` folder alongside `main.py`; the bot loads those cogs at s
 |---|---:|---|
 | `BOT_TOKEN` | Yes | Discord bot token |
 | `DATABASE_URL` | Yes on Render | Neon/PostgreSQL connection string |
-| `PORT` | Render-provided | PvPClubTiers website port; do not set this yourself |
-| `MONGO_URI` | Required for PvPClubTiers | MongoDB Atlas connection string (starts with `mongodb+srv://` or `mongodb://`) |
-| `DISCORD_GUILD_ID` | Optional | Discord server ID used to select the public PvPClubTiers website data |
+| `PORT` | Render-provided | Status page port; do not set this yourself |
+| `MONGO_URI` | Required for trivia and `?removetiers` | MongoDB Atlas connection string (starts with `mongodb+srv://` or `mongodb://`) |
 
 ### Optional environment variables
 
 | Variable | Purpose |
 |---|---|
 | `DATABASE_STORAGE_LIMIT_MB` | Set this to the real database quota shown in your Neon plan, in MiB. Enables 80% and 95% usage warnings and percentage display in `?storage`. Do not guess this value. |
-| `PVPCLUBTIERS_WEBSITE_URL` | Public tier website URL for the Discord panels; defaults to Render's `RENDER_EXTERNAL_URL`. |
 | `OPENAI_API_KEY` | Enables optional OpenAI moderation checks in AutoMod. |
 | `ALLOW_EPHEMERAL_STORAGE=1` | Allows JSON-only storage for temporary local development. Do not use this for a production Render deployment. |
 | `DATA_FILE` | Local JSON snapshot path; defaults to `bot_data.json`. |
@@ -47,7 +45,7 @@ No finite Neon plan can guarantee storage will never fill. This version reduces 
 - The local JSON snapshot excludes normalized counters/XP when PostgreSQL is active; PostgreSQL is the source of truth for those records.
 - AutoMod stores bounded 24-hour strike and spam-incident history per member. Spam incidents remove recent spam messages first, issue three escalating warnings after the first incident, then apply increasing timeouts.
 - Ended giveaways older than 90 days and closed events older than 180 days are removed from the config state. Manual warning history is retained up to 50 entries per member.
-- Tierwatch is limited to 50 watched Minecraft profiles per server; custom AutoMod patterns are limited to 30 per server.
+- Custom AutoMod patterns are limited to 30 per server.
 - `/storage` (prefix: `?storage`) displays the PostgreSQL database size. Set `DATABASE_STORAGE_LIMIT_MB` to your actual Neon quota to enable automated warnings at 80% and 95%.
 
 Lifetime meow counts, level totals, streak bests and birthdays are intentionally retained. They are compact aggregate rows; pruning them would destroy leaderboard/history data. `pg_database_size` reports the current PostgreSQL database size, while Neon Console remains the authoritative view of project/plan storage usage.
@@ -64,7 +62,7 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 
 ## First-time setup
 
-1. Set `BOT_TOKEN`, `DATABASE_URL` and `MONGO_URI` in Render → Environment. Neon/PostgreSQL remains for existing PVPClub features; MongoDB Atlas stores PvPClubTiers data.
+1. Set `BOT_TOKEN`, `DATABASE_URL` and `MONGO_URI` in Render → Environment. Neon/PostgreSQL remains for existing PVPClub features; MongoDB Atlas stores trivia data.
 2. Set `DATABASE_STORAGE_LIMIT_MB` to the real limit shown by your Neon plan if you want percentage warnings.
 3. Enable the Discord gateway intents above. Message Content Intent is required for `?` prefix commands and trivia answer checking.
 4. Deploy, then run the setup commands below in your server.
@@ -79,15 +77,12 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `?logssetup #server-logs` — configure general server logs.
 - `?setmodlog #mod-logs` — configure moderation/AutoMod logs.
 - `?ticketsetup` — create the ticket panel.
-- `?tierwatchsetup #tier-announcements` — configure official MCTiers watch alerts.
 - `?eventsetup #events` — configure events and the Event Ping opt-in panel.
-- `?tiersetup` — create/check the 10 shared LT5–HT1 tier roles and 11 gamemode tester roles, `#queues` cards, the one-IGN `#request-test` panel, private `TEST SESSIONS`, `#tier-info`, `#tier-leaderboard`, results/activity/log channels and matchmaking. Requires `MONGO_URI`.
-- `?v3` — refresh the V3 Sign Up and gamemode queue panels in place. It preserves existing queue entries and each queue's open/closed status. Requires `MONGO_URI`.
-- `?settier <gamemode> <ign>` — server-owner-only manual tier assignment. Looks up an existing PvPClubTiers player by Minecraft username and opens a tier selector; records the change in history and updates their overall tier role.
-- `?transfer-tiers @old-account @new-account` — server-owner-only transfer of a player's gamemode tiers and tier history to their replacement Discord account. The old account's active tiers are cleared. The destination must not already have tiers; ELO and duel records stay on the old account.
-- `?resetuptest` — retire old public test tickets and thread-only queue/request forum channels, cancel waiting entries, close all gamemode queues and rebuild the text-channel panels. It preserves results, activity, logs, general support tickets and unrelated channels.
-- `#queues` has one status card per gamemode, with Join/Leave buttons, a 20-player waitlist and first-to format. Players can join only while the matching gamemode queue is open. Only members with that gamemode's Tester role can open or close it; administrators do not bypass this role check. Existing waitlist entries stay in place when a queue closes and are notified when it reopens. The request panel is a global signup: players enter their IGN once, are added automatically to every open gamemode queue, and are added to future queues as testers open them. **Leave all waitlists** cancels the global signup and all waiting entries.
-- `?testerappsetup #review-channel` — configure the tester application review channel and refresh the Apply for Tier Tester panel in `#tier-info`. Applicants choose a gamemode and submit their Minecraft IGN, current tier/rank, testing experience and reason; the form is sent to the configured review channel. Only the server owner can accept or reject. Accepted applicants receive only that gamemode's Tester role. Run `?tiersetup` first. Requires `MONGO_URI`.
+- `?smpsetup` — create the Minecraft SMP category, channels and the claimable `SMP Ping` role, and move the existing `aaa` (anti admin abuse) channel into it. Safe to run again.
+- `?smpip <ip>` — set the server IP shown in `#smp-ip`. Shows `???` until it is set.
+- `?smplink` — administrator-only. DMs the code that connects the Minecraft server; run it in the server console. Needs the IngloSMPDiscord plugin.
+- `?smpstatus` — check the connection with the Minecraft server and the whitelist counts.
+- `?removetiers` — administrator-only cleanup of the old tier channels, categories and roles. Lists everything first and asks for confirmation. Requires `MONGO_URI`.
 - `?triviasetup` — create/configure `#trivia` and start a new question every 20 minutes. Correct answers earn one point.
 - `?triviastop` — pause scheduled trivia.
 - `?spam1 #channel` — same as `?spamchannel`, but for any channel you mention. Use `?spam1 #channel off` or `?spam1 #channel status` to manage it.
@@ -111,14 +106,7 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 
 ## Useful commands
 
-- `/tier` — official MCTiers player lookup. The old `/mctiers` command is not registered.
-- `/ign`, `/tiers`, `/profile`, `/tier-leaderboard`, `/tier-rank`, `/search`, `/compare`, `/history`, `/recent` — PvPClubTiers player commands. `/tier-leaderboard` shows the overall table and each gamemode's top three.
-- `/website` — post the PvPClub Empire tier-list website URL in the current channel.
-- `/set-tier` — record the result in a private test session; the server owner can also set any member's tier from any channel. `/close` closes the session. Only the queued player, assigned tester and bot can view a private test channel; the server owner/staff can manage PvPClubTiers sessions.
-- `/testerstats`, `/testerboard`, `/tierban`, `/tierunban`, `/tier-adjust`, `/tier-recalculate`, `/tier-stats`, `/tier-cooldowns` — PvPClubTiers staff and tier administration.
-- `/duel`, `/duel-score`, `/duel-cancel`, `/elo`, `/elo-leaderboard` — competitive duels with ELO ratings and win/loss tracking.
 - `/trivia-leaderboard` — trivia points leaderboard.
-- `/tierwatch`, `/tierunwatch`, `/tierwatchlist` — manage official profile change tracking.
 - `/meowstreak`, `/meowstats`, `/meowboard` — meow statistics and leaderboard.
 - `/makemeow` — make yourself or a chosen member meow. Custom text only works for your own meow.
 - `/suggest`, `/birthday`, `/birthdayremove` — community utilities.
@@ -129,7 +117,6 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 
 - `?setmodlog` and `?ticketsetup` are prefix commands.
 - `/meow-setup` and `/meow-reset` have been replaced by `/level-setup` and `/level-reset`; `?levelsetup` is also available as a prefix command.
-- `/tier` is the MCTiers player lookup command; `/mctiers` is not registered.
 - `/cat` and `/roast` are not registered.
 - `/fban` is a 30-second timed presentation only. It does not ban, kick or timeout the member; the message explicitly states that no Discord moderation action was applied. `/ban` remains the actual ban command.
 

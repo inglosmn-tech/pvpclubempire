@@ -1,0 +1,646 @@
+"""Minecraft SMP channels, automatic announcements, whitelist and cleanup of the retired tier system."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+import time
+
+import aiohttp
+import discord
+from aiohttp import web
+from discord.ext import commands
+
+log = logging.getLogger("pvpclub-empire.smp")
+
+UNKNOWN_IP = "???"
+SMP_CATEGORY = "⛏️ | MINECRAFT SMP"
+# key, Discord name, read-only for members
+SMP_TEXT_CHANNELS = (
+    ("announcements", "『🔔』 smp-announcements", True),
+    ("ip", "『🌐』 smp-ip", True),
+    ("whitelist", "『📝』 smp-whitelist", False),
+    ("chat", "『💬』 smp-chat", False),
+    ("media", "『📸』 smp-media", False),
+)
+SMP_VOICE_CHANNEL = "『🔊』 SMP Voice"
+ADMIN_ABUSE_CHANNEL = "aaa"
+PING_ROLE_NAME = "SMP Ping"
+USERNAME = re.compile(r"[A-Za-z0-9_]{3,16}")
+MAX_CLOCK_SKEW = 300
+WAITING, ADDED, FAILED = "⏳", "✅", "❌"
+
+TIER_ROLE_NAMES = {f"{prefix}{number}".casefold() for prefix in ("HT", "LT") for number in range(1, 6)}
+TESTER_MODES = (
+    "Spear Mace", "Sword", "Axe", "UHC", "Elytra", "Creeper", "Diamond SMP",
+    "Mace", "SMP", "Vanilla", "Cart",
+)
+TIER_ROLE_NAMES |= {f"{mode} Tester".casefold() for mode in TESTER_MODES} | {"matchmaking ping"}
+TIER_CATEGORIES = {"pvpclubtiers", "inglotiers"}
+TIER_SESSION_CATEGORIES = {"test sessions"}
+TIER_LOG_CATEGORIES = {"pvpclubtiers logs", "inglotiers logs"}
+# Only matched inside the tier categories, never elsewhere in the server.
+TIER_CHANNEL_NAMES = {
+    "queues", "test-queues", "request-test", "results", "tier-activity", "tier-info",
+    "tier-leaderboard", "matchmaking", "ticket-logs",
+}
+TIER_CHANNEL_SETTINGS = (
+    "test_queue_channel_id", "test_request_channel_id", "results_channel_id",
+    "activity_channel_id", "leaderboard_channel_id", "logs_channel_id",
+    "matchmaking_channel_id", "tier_info_channel_id",
+)
+KEPT_CATEGORY_NAME = "🎮 | GAMES"
+
+
+def plain_name(value: str) -> str:
+    """Strip the server's decorative prefixes: '『🌐』 smp-ip' -> 'smp-ip'."""
+    value = re.sub(r"^『[^』]*』\s*", "", value.strip())
+    value = re.sub(r"^[^│|]+[│|]\s*", "", value)
+    value = re.sub(r"^[^a-zA-Z0-9]+", "", value)
+    return value.strip().casefold()
+
+
+def channel_key(value: str) -> str:
+    return re.sub(r"\s+", "-", plain_name(value))
+
+
+def find_tier_items(guild: discord.Guild, config: dict):
+    """Return (channels, categories, roles, kept) belonging to the old tier system."""
+    configured = set()
+    for key in TIER_CHANNEL_SETTINGS:
+        try:
+            configured.add(int(config.get(key) or 0))
+        except (TypeError, ValueError):
+            continue
+    trivia_id = config.get("trivia_channel_id")
+
+    def protected(channel) -> bool:
+        return channel.id == trivia_id or channel_key(channel.name) in {"trivia", ADMIN_ABUSE_CHANNEL}
+
+    categories = [c for c in guild.categories
+                  if plain_name(c.name) in TIER_CATEGORIES | TIER_SESSION_CATEGORIES | TIER_LOG_CATEGORIES]
+    channels, kept = [], []
+    for channel in guild.channels:
+        if isinstance(channel, discord.CategoryChannel):
+            continue
+        parent = plain_name(channel.category.name) if channel.category else ""
+        in_tier_category = parent in TIER_CATEGORIES | TIER_LOG_CATEGORIES
+        is_target = (
+            channel.id in configured
+            or parent in TIER_SESSION_CATEGORIES
+            or (in_tier_category and channel_key(channel.name) in TIER_CHANNEL_NAMES)
+        )
+        if is_target and not protected(channel):
+            channels.append(channel)
+        elif in_tier_category or parent in TIER_SESSION_CATEGORIES:
+            kept.append(channel)
+    roles = [r for r in guild.roles if r.name.casefold() in TIER_ROLE_NAMES and not r.managed]
+    return channels, categories, roles, kept
+
+
+def chunk_lines(lines: list[str], limit: int = 1900) -> list[str]:
+    pages, current = [], ""
+    for line in lines:
+        if current and len(current) + len(line) + 1 > limit:
+            pages.append(current)
+            current = ""
+        current += line + "\n"
+    if current:
+        pages.append(current)
+    return pages
+
+
+def sign(secret: str, prefix: str, body: str) -> str:
+    """Signature shared with the Minecraft plugin; the prefix is a timestamp or nonce."""
+    return hmac.new(secret.encode(), f"{prefix}\n{body}".encode(), hashlib.sha256).hexdigest()
+
+
+def announcement_text(event: dict) -> tuple[str, str] | None:
+    """Title and text for an event sent by the Minecraft plugin, or None if it is unknown."""
+    kind = event.get("type")
+    name = discord.utils.escape_markdown(str(event.get("name") or "")[:60])
+    at = event.get("at")
+    when = f"<t:{int(at) // 1000}:F> (<t:{int(at) // 1000}:R>)" if isinstance(at, (int, float)) and at > 0 else "soon"
+    if kind == "start":
+        lines = ["The SMP has officially started. Get in there!"]
+        for label, key in (("Nether", "nether_at"), ("End", "end_at")):
+            value = event.get(key)
+            if isinstance(value, (int, float)) and value > 0:
+                lines.append(f"**{label} opens:** <t:{int(value) // 1000}:F> (<t:{int(value) // 1000}:R>)")
+        return "🚀 The SMP has started!", "\n".join(lines)
+    if kind == "dimension_soon":
+        return f"⏰ The {name} opens soon", f"The **{name}** opens {when}."
+    if kind == "dimension_open":
+        return f"{'🔥' if name == 'Nether' else '🐉'} The {name} is open!", f"You can now enter the **{name}**."
+    if kind == "boss_soon":
+        return "⚔️ Boss fight coming up", f"**{name or 'A boss'}** arrives {when}. Get your gear ready!"
+    if kind == "boss_open":
+        return "🌀 The boss rift is open!", f"**{name or 'A boss'}** is waiting. The coordinates are in the in-game chat."
+    if kind == "event":
+        return f"🎉 Event started: {name}", f"**{name}** is running right now. Details are in the in-game chat."
+    return None
+
+
+class PingRoleView(discord.ui.View):
+    """Persistent button on every announcement, so the role can be claimed from any of them."""
+
+    def __init__(self, cog: "SMPCog"):
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    @discord.ui.button(label="Get / remove SMP pings", emoji="🔔", style=discord.ButtonStyle.primary, custom_id="smp:ping-role")
+    async def toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild, member = interaction.guild, interaction.user
+        role = guild.get_role(int(self.cog.smp_config(guild.id).get("ping_role_id") or 0)) if guild else None
+        if role is None or not isinstance(member, discord.Member):
+            await interaction.response.send_message("The SMP ping role isn't set up yet.", ephemeral=True)
+            return
+        try:
+            if role in member.roles:
+                await member.remove_roles(role, reason="SMP ping button")
+                text = "You won't get SMP pings anymore."
+            else:
+                await member.add_roles(role, reason="SMP ping button")
+                text = "You'll now be pinged for SMP announcements."
+        except discord.HTTPException:
+            text = "I couldn't change your role. Staff need to move my role above the SMP Ping role."
+        await interaction.response.send_message(text, ephemeral=True)
+
+
+class RemoveTiersView(discord.ui.View):
+    def __init__(self, cog: "SMPCog", owner_id: int, channel_ids: list[int], category_ids: list[int], role_ids: list[int]):
+        super().__init__(timeout=180)
+        self.cog = cog
+        self.owner_id = owner_id
+        self.channel_ids = channel_ids
+        self.category_ids = category_ids
+        self.role_ids = role_ids
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.owner_id:
+            return True
+        await interaction.response.send_message("Only the person who ran the command can use these buttons.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Delete all of these", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="Deleting the tier system…", view=None)
+        result = await self.cog.delete_tier_items(
+            interaction.guild, self.channel_ids, self.category_ids, self.role_ids, interaction.user)
+        for page in chunk_lines(result):
+            await interaction.channel.send(page, allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="Cancelled. Nothing was deleted.", view=None)
+
+
+class SMPCog(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.setup_lock = asyncio.Lock()
+        self.sync_lock = asyncio.Lock()
+        self.last_sync: dict[int, dict] = {}
+
+    async def cog_load(self):
+        self.bot.add_view(PingRoleView(self))
+
+    def smp_config(self, guild_id: int) -> dict:
+        return self.bot.store.data.setdefault("smp_config", {}).setdefault(str(guild_id), {})
+
+    async def update_ip_panel(self, guild: discord.Guild) -> discord.Message | None:
+        config = self.smp_config(guild.id)
+        channel = guild.get_channel(int(config.get("ip_channel_id") or 0))
+        if not isinstance(channel, discord.TextChannel):
+            return None
+        ip = config.get("ip") or UNKNOWN_IP
+        panel = discord.Embed(title="⛏️ Minecraft SMP", colour=discord.Colour(0x57D69A))
+        panel.add_field(name="Server IP", value=f"`{ip}`", inline=False)
+        if ip == UNKNOWN_IP:
+            panel.set_footer(text="The IP will be posted here soon.")
+        message_id = config.get("ip_message_id")
+        if message_id:
+            try:
+                message = await channel.fetch_message(int(message_id))
+                return await message.edit(embed=panel)
+            except discord.NotFound:
+                pass
+        message = await channel.send(embed=panel)
+        config["ip_message_id"] = message.id
+        await self.bot.store.save()
+        return message
+
+    @commands.command(name="smpsetup")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    @commands.bot_has_guild_permissions(manage_channels=True, manage_roles=True)
+    async def smpsetup(self, ctx: commands.Context):
+        """Create the SMP category and channels, and move the existing aaa channel into it."""
+        async with self.setup_lock:
+            guild = ctx.guild
+            reason = f"SMP setup by {ctx.author}"
+            config = self.smp_config(guild.id)
+            category = guild.get_channel(int(config.get("category_id") or 0))
+            if not isinstance(category, discord.CategoryChannel):
+                wanted = plain_name(SMP_CATEGORY)
+                category = next((c for c in guild.categories if plain_name(c.name) == wanted), None)
+            if category is None:
+                category = await guild.create_category(SMP_CATEGORY, reason=reason)
+            config["category_id"] = category.id
+
+            lines = []
+            role = guild.get_role(int(config.get("ping_role_id") or 0)) or discord.utils.get(guild.roles, name=PING_ROLE_NAME)
+            if role is None:
+                role = await guild.create_role(name=PING_ROLE_NAME, colour=discord.Colour(0x57D69A), reason=reason)
+            config["ping_role_id"] = role.id
+            for key, name, read_only in SMP_TEXT_CHANNELS:
+                channel = next((c for c in category.text_channels if channel_key(c.name) == channel_key(name)), None)
+                if channel is None:
+                    overwrites = dict(category.overwrites)
+                    if read_only:
+                        everyone = overwrites.get(guild.default_role, discord.PermissionOverwrite())
+                        everyone.update(send_messages=False, create_public_threads=False,
+                                        create_private_threads=False, send_messages_in_threads=False)
+                        overwrites[guild.default_role] = everyone
+                        mine = overwrites.get(guild.me, discord.PermissionOverwrite())
+                        mine.update(view_channel=True, send_messages=True, embed_links=True, read_message_history=True)
+                        overwrites[guild.me] = mine
+                    channel = await guild.create_text_channel(
+                        name, category=category, overwrites=overwrites, reason=reason,
+                        slowmode_delay=5 if key == "whitelist" else 0)
+                config[f"{key}_channel_id"] = channel.id
+                lines.append(f"• {channel.mention}")
+
+            voice = next((c for c in category.voice_channels if channel_key(c.name) == channel_key(SMP_VOICE_CHANNEL)), None)
+            if voice is None:
+                voice = await guild.create_voice_channel(SMP_VOICE_CHANNEL, category=category, reason=reason)
+            lines.append(f"• {voice.mention}")
+
+            matches = [c for c in guild.channels
+                       if not isinstance(c, discord.CategoryChannel) and channel_key(c.name) == ADMIN_ABUSE_CHANNEL]
+            if len(matches) == 1:
+                if matches[0].category_id != category.id:
+                    # Keeps the channel's own permissions, messages and name.
+                    await matches[0].edit(category=category, reason=reason)
+                lines.append(f"• {matches[0].mention} (existing anti admin abuse channel)")
+            elif matches:
+                lines.append("⚠️ I found more than one `aaa` channel, so I moved none of them: "
+                             + ", ".join(c.mention for c in matches))
+            else:
+                lines.append("⚠️ I couldn't find a channel named `aaa`. Check its name and that I can see it, then run this again.")
+
+            announcements = guild.get_channel(config["announcements_channel_id"])
+            if not config.get("announcements_intro_id"):
+                intro = await announcements.send(embed=discord.Embed(
+                    title="🔔 SMP announcements",
+                    description="The SMP start, the Nether and End opening, boss fights and events are posted here "
+                                "automatically.\nPress the button to get pinged for them.",
+                    colour=discord.Colour(0x57D69A)), view=PingRoleView(self))
+                config["announcements_intro_id"] = intro.id
+            if not config.get("whitelist_intro_id"):
+                intro = await guild.get_channel(config["whitelist_channel_id"]).send(embed=discord.Embed(
+                    title="📝 Get whitelisted",
+                    description="Type your **Minecraft Java username** in this channel, nothing else.\n"
+                                f"{WAITING} = waiting for the server, {ADDED} = you're whitelisted, {FAILED} = it didn't work.\n\n"
+                                "You get one username. Sending another one replaces it.",
+                    colour=discord.Colour(0x57D69A)))
+                config["whitelist_intro_id"] = intro.id
+            if not (role.mentionable or announcements.permissions_for(guild.me).mention_everyone):
+                lines.append(f"⚠️ Give me the *Mention Everyone* permission, otherwise {role.mention} doesn't actually ping people.")
+            if role >= guild.me.top_role:
+                lines.append(f"⚠️ Move my role above {role.mention}, otherwise I can't hand it out.")
+
+            await self.bot.store.save()
+            await self.update_ip_panel(guild)
+            ip = config.get("ip") or UNKNOWN_IP
+            await ctx.reply(f"✅ **{category.name}** is ready.\n" + "\n".join(lines)
+                            + f"\nIP shown to members: `{ip}`. When you want it public, use `?smpip <ip>`."
+                            + ("" if config.get("secret") else "\nNext, connect the Minecraft server with `?smplink`."),
+                            mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+
+    @commands.command(name="smpip")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    async def smpip(self, ctx: commands.Context, ip: str):
+        """Set the SMP server IP shown in the smp-ip channel."""
+        if ip != UNKNOWN_IP and not re.fullmatch(r"[A-Za-z0-9.-]{3,253}(:\d{1,5})?", ip):
+            await ctx.reply("That doesn't look like a server IP. Example: `?smpip play.example.com`", mention_author=False)
+            return
+        self.smp_config(ctx.guild.id)["ip"] = ip
+        await self.bot.store.save()
+        message = await self.update_ip_panel(ctx.guild)
+        where = f" and updated in {message.channel.mention}" if message else ". Run `?smpsetup` to create the channels"
+        await ctx.reply(f"✅ SMP IP saved as `{ip}`{where}.", mention_author=False)
+
+    # --- Connection with the Minecraft plugin ---
+
+    @commands.command(name="smplink")
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    async def smplink(self, ctx: commands.Context):
+        """DM a new code that connects the Minecraft server. It replaces any earlier code."""
+        code = secrets.token_urlsafe(32)
+        try:
+            await ctx.author.send(
+                "Run this in the **Minecraft server console**, not in chat:\n"
+                f"```\nsmpdiscord link {code}\n```"
+                "Keep it private. Anyone with this code can whitelist players and post announcements. "
+                "Running `?smplink` again makes a new code and disables this one.")
+        except discord.Forbidden:
+            await ctx.reply("I can't DM you. Allow DMs from this server and try again.", mention_author=False)
+            return
+        self.smp_config(ctx.guild.id)["secret"] = code
+        await self.bot.store.save()
+        await ctx.reply("✅ I sent you the code in a DM.", mention_author=False)
+
+    @commands.command(name="smpstatus")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    async def smpstatus(self, ctx: commands.Context):
+        """Show whether the Minecraft server is connected."""
+        config = self.smp_config(ctx.guild.id)
+        entries = config.get("whitelist", {}).values()
+        last = self.last_sync.get(ctx.guild.id)
+        if not config.get("secret"):
+            link = "not linked yet, use `?smplink`"
+        elif last is None:
+            link = "linked, but I haven't heard from the server since I started"
+        else:
+            link = f"last heard from the server <t:{int(last['time'])}:R>"
+            if not last["whitelist_on"]:
+                link += "\n⚠️ The whitelist is off on the Minecraft server, so anyone can join. Turn it on with `/whitelist on`."
+        await ctx.reply(f"**Minecraft server:** {link}\n"
+                        f"**Whitelisted through Discord:** {sum(e.get('state') == 'added' for e in entries)}\n"
+                        f"**Waiting:** {sum(e.get('state') == 'pending' for e in entries)}", mention_author=False)
+
+    def register_web_routes(self, app: web.Application):
+        app.router.add_post("/smp/sync", self.web_sync)
+
+    async def web_sync(self, request: web.Request) -> web.Response:
+        """The plugin reports events and whitelist results here and picks up new whitelist work."""
+        stamp = request.headers.get("X-SMP-Time", "")
+        signature = request.headers.get("X-SMP-Signature", "")
+        body = await request.text()
+        if not re.fullmatch(r"[0-9]{1,12}", stamp) or not re.fullmatch(r"[0-9a-f]{64}", signature):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        guild_id = secret = None
+        for key, config in self.bot.store.data.get("smp_config", {}).items():
+            candidate = config.get("secret")
+            if candidate and hmac.compare_digest(sign(candidate, stamp, body), signature):
+                guild_id, secret = int(key), candidate
+                break
+        if secret is None:
+            return web.json_response({"error": "unauthorized"}, status=401)
+        if abs(time.time() - int(stamp)) > MAX_CLOCK_SKEW:
+            return web.json_response({"error": "clock"}, status=401)
+        try:
+            payload = json.loads(body)
+            nonce, events, results = str(payload["nonce"]), list(payload["events"]), list(payload["results"])
+            status = dict(payload["status"])
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "bad request"}, status=400)
+        guild = self.bot.get_guild(guild_id)
+        if guild is None:
+            return web.json_response({"error": "not ready"}, status=503)
+        self.last_sync[guild_id] = {"time": time.time(), "whitelist_on": bool(status.get("whitelist"))}
+        async with self.sync_lock:
+            accepted = [e["key"] for e in events[:20]
+                        if isinstance(e, dict) and isinstance(e.get("key"), str) and await self.announce(guild, e)]
+            await self.apply_results(guild, results[:100])
+            config = self.smp_config(guild_id)
+            work = [{"id": e["task"], "action": "add", "name": e["name"], "uuid": e["uuid"]}
+                    for e in config.get("whitelist", {}).values() if e.get("state") == "pending"]
+            work += [{**e, "action": "remove"} for e in config.get("removals", [])]
+        reply = json.dumps({"nonce": nonce, "accepted": accepted, "whitelist": work[:50]})
+        return web.Response(text=reply, content_type="application/json", headers={"X-SMP-Signature": sign(secret, nonce, reply)})
+
+    async def announce(self, guild: discord.Guild, event: dict) -> bool:
+        """Post one event. True means the plugin can forget it, False means it should try again."""
+        config = self.smp_config(guild.id)
+        seen = config.setdefault("announced", [])
+        if event["key"] in seen:
+            return True
+        content = announcement_text(event)
+        if content is None:
+            log.warning("Unknown SMP event type: %r", event.get("type"))
+            return True
+        channel = guild.get_channel(int(config.get("announcements_channel_id") or 0))
+        if not isinstance(channel, discord.TextChannel):
+            return False
+        role = guild.get_role(int(config.get("ping_role_id") or 0))
+        try:
+            await channel.send(
+                content=role.mention if role else None,
+                embed=discord.Embed(title=content[0], description=content[1], colour=discord.Colour(0x57D69A)),
+                view=PingRoleView(self),
+                allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=[role] if role else False))
+        except discord.HTTPException:
+            log.exception("Could not post an SMP announcement in guild %s", guild.id)
+            return False
+        seen.append(event["key"][:100])
+        del seen[:-200]
+        await self.bot.store.save()
+        return True
+
+    # --- Whitelist channel ---
+
+    async def mark(self, guild: discord.Guild, entry: dict, emoji: str):
+        channel = guild.get_channel(int(entry.get("channel_id") or 0))
+        if channel is None or guild.me is None:
+            return
+        message = channel.get_partial_message(int(entry["message_id"]))
+        try:
+            await message.remove_reaction(WAITING, guild.me)
+        except discord.HTTPException:
+            pass
+        try:
+            await message.add_reaction(emoji)
+        except discord.HTTPException:
+            pass
+
+    async def apply_results(self, guild: discord.Guild, results: list):
+        config = self.smp_config(guild.id)
+        done = {r["id"]: bool(r.get("ok")) for r in results if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        if not done:
+            return
+        changed = False
+        for entry in config.get("whitelist", {}).values():
+            if entry.get("state") == "pending" and entry["task"] in done:
+                entry["state"] = "added" if done[entry["task"]] else "failed"
+                changed = True
+                await self.mark(guild, entry, ADDED if entry["state"] == "added" else FAILED)
+        removals = config.get("removals", [])
+        left = [e for e in removals if e["id"] not in done]
+        if len(left) != len(removals):
+            config["removals"] = left
+            changed = True
+        if changed:
+            await self.bot.store.save()
+
+    async def hint(self, message: discord.Message, text: str):
+        try:
+            await message.reply(text, delete_after=12)
+            await message.delete(delay=12)
+        except discord.HTTPException:
+            pass
+
+    async def lookup(self, username: str) -> dict | None:
+        """The real name and UUID of a Minecraft Java account, or None if it doesn't exist."""
+        async with self.bot.session.get(
+                f"https://api.mojang.com/users/profiles/minecraft/{username}",
+                timeout=aiohttp.ClientTimeout(total=10)) as response:
+            if response.status in (204, 404):
+                return None
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+        if not re.fullmatch(r"[0-9a-f]{32}", str(data.get("id"))) or not USERNAME.fullmatch(str(data.get("name"))):
+            raise ValueError("Unexpected Mojang response")
+        return {"name": data["name"], "uuid": data["id"]}
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message):
+        if message.guild is None or message.author.bot:
+            return
+        config = self.bot.store.data.get("smp_config", {}).get(str(message.guild.id))
+        if not config or message.channel.id != config.get("whitelist_channel_id"):
+            return
+        text = message.content.strip()
+        if text.startswith(("?", "!")):
+            return
+        if not USERNAME.fullmatch(text):
+            await self.hint(message, "Send only your Minecraft username here: 3 to 16 letters, numbers or underscores.")
+            return
+        try:
+            profile = await self.lookup(text)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            await self.hint(message, "I couldn't check that username right now. Try again in a minute.")
+            return
+        if profile is None:
+            await self.hint(message, "There's no Minecraft Java account with that name. Check the spelling.")
+            return
+        async with self.sync_lock:
+            entries = config.setdefault("whitelist", {})
+            user_id = str(message.author.id)
+            if any(e["uuid"] == profile["uuid"] and e.get("state") != "failed" for key, e in entries.items() if key != user_id):
+                taken = True
+            else:
+                taken = False
+                old = entries.get(user_id)
+                if old and old["uuid"] != profile["uuid"] and old.get("state") != "failed":
+                    config.setdefault("removals", []).append(
+                        {"id": secrets.token_hex(8), "name": old["name"], "uuid": old["uuid"]})
+                # Someone taking back an earlier name must not have it removed again afterwards.
+                config["removals"] = [e for e in config.get("removals", []) if e["uuid"] != profile["uuid"]]
+                entries[user_id] = {**profile, "state": "pending", "task": secrets.token_hex(8),
+                                    "channel_id": message.channel.id, "message_id": message.id}
+                await self.bot.store.save()
+        if taken:
+            await self.hint(message, "Someone else already used that username. Ask staff if it's yours.")
+            return
+        try:
+            await message.add_reaction(WAITING)
+        except discord.HTTPException:
+            pass
+
+    @commands.command(name="removetiers")
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @commands.bot_has_guild_permissions(manage_channels=True, manage_roles=True)
+    async def removetiers(self, ctx: commands.Context):
+        """Preview, then delete the old tier channels, categories and roles."""
+        trivia = self.bot.get_cog("TriviaCog")
+        if trivia is None or trivia.db is None:
+            await ctx.reply("I can't reach MongoDB, so I don't know which channels the tier system used. "
+                            "Check `MONGO_URI` and try again.", mention_author=False)
+            return
+        config = await trivia.setting(ctx.guild.id)
+        channels, categories, roles, kept = find_tier_items(ctx.guild, config)
+        if not (channels or categories or roles):
+            await ctx.reply("There are no tier channels or roles left.", mention_author=False)
+            return
+        if ctx.channel.id in {c.id for c in channels}:
+            await ctx.reply("This channel is one of the ones being deleted. Run the command somewhere else.", mention_author=False)
+            return
+        lines = [f"**Channels to delete ({len(channels)})**"]
+        lines += [f"• {c.mention} `{c.name}`" + (f" in {c.category.name}" if c.category else "") for c in channels]
+        lines += ["", f"**Categories to delete once empty ({len(categories)})**"] + [f"• {c.name}" for c in categories]
+        lines += ["", f"**Roles to delete ({len(roles)})**"] + [f"• {r.name} ({len(r.members)} members)" for r in roles]
+        if kept:
+            lines += ["", f"**Kept, not tier channels ({len(kept)})**"] + [f"• {c.mention}" for c in kept]
+        for page in chunk_lines(lines):
+            await ctx.send(page, allowed_mentions=discord.AllowedMentions.none())
+        view = RemoveTiersView(self, ctx.author.id, [c.id for c in channels], [c.id for c in categories], [r.id for r in roles])
+        await ctx.send("⚠️ This permanently deletes those channels with all their messages. It can't be undone.", view=view)
+
+    async def delete_tier_items(self, guild, channel_ids, category_ids, role_ids, actor) -> list[str]:
+        reason = f"Tier system removed by {actor}"
+        deleted_channels = deleted_roles = 0
+        notes = []
+        for channel_id in channel_ids:
+            channel = guild.get_channel(channel_id)
+            if channel is None:
+                continue
+            try:
+                await channel.delete(reason=reason)
+                deleted_channels += 1
+            except discord.NotFound:
+                continue
+            except discord.HTTPException as exc:
+                notes.append(f"⚠️ Couldn't delete #{channel.name}: {exc.text or exc.status}")
+        for category_id in category_ids:
+            category = guild.get_channel(category_id)
+            if category is None:
+                continue
+            remaining = [c for c in guild.channels
+                         if getattr(c, "category_id", None) == category_id and c.id not in channel_ids]
+            blocked = any(guild.get_channel(i) and guild.get_channel(i).category_id == category_id
+                          for i in channel_ids) and any(n.startswith("⚠️") for n in notes)
+            try:
+                if not remaining and not blocked:
+                    await category.delete(reason=reason)
+                elif remaining and plain_name(category.name) in TIER_CATEGORIES:
+                    await category.edit(name=KEPT_CATEGORY_NAME, reason=reason)
+                    notes.append(f"Renamed the old tier category to **{KEPT_CATEGORY_NAME}** because other channels are still in it.")
+                else:
+                    notes.append(f"Left **{category.name}** because it still has channels in it.")
+            except discord.NotFound:
+                continue
+            except discord.HTTPException as exc:
+                notes.append(f"⚠️ Couldn't change the category {category.name}: {exc.text or exc.status}")
+        for role_id in role_ids:
+            role = guild.get_role(role_id)
+            if role is None:
+                continue
+            try:
+                await role.delete(reason=reason)
+                deleted_roles += 1
+            except discord.NotFound:
+                continue
+            except discord.HTTPException:
+                notes.append(f"⚠️ Couldn't delete the role {role.name}. Move my highest role above it and run `?removetiers` again.")
+        return [f"Done. Deleted **{deleted_channels}** channels and **{deleted_roles}** roles.", *notes]
+
+    async def cog_command_error(self, ctx: commands.Context, error: commands.CommandError):
+        error = getattr(error, "original", error)
+        if isinstance(error, commands.MissingPermissions):
+            text = "You don't have permission to use this command."
+        elif isinstance(error, commands.BotMissingPermissions):
+            text = "I'm missing permissions: " + ", ".join(error.missing_permissions).replace("_", " ")
+        elif isinstance(error, commands.MissingRequiredArgument):
+            text = "Usage: `?smpip <ip>`"
+        elif isinstance(error, discord.Forbidden):
+            text = "Discord blocked that. Check that I have Manage Channels and can see the channels involved."
+        else:
+            log.error("SMP command failed", exc_info=error)
+            text = "Something went wrong. Check the bot logs."
+        await ctx.reply(text, mention_author=False)
+
+
+async def setup(bot):
+    await bot.add_cog(SMPCog(bot))
