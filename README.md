@@ -84,7 +84,7 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `smp-chat` is linked with the in-game chat both ways (plugin 1.1.0 or newer). Server addresses are masked until `?smpip` makes the IP public. Player heads need the *Manage Webhooks* permission.
 - `?smpsetup` — create the Minecraft SMP category, channels and the claimable `SMP Ping` role, and move the existing `antiadminabuse` channel into it. Safe to run again.
 - `?smpip <ip>` — set the server IP shown in `#smp-ip`. Shows `???` until it is set.
-- `?smplink` — administrator-only. DMs the code that connects the Minecraft server; run it in the server console. Needs the IngloSMPDiscord plugin.
+- `?smplink` — administrator-only. DMs the code that connects the Minecraft server; put it in the plugin's `config.yml`, never in a command, because commands are posted publicly. Needs the IngloSMPDiscord plugin.
 - `?smpstatus` — check the connection with the Minecraft server and the whitelist counts.
 - `?removetiers` — administrator-only cleanup of the old tier channels, categories and roles. Lists everything first and asks for confirmation. Requires `MONGO_URI`.
 - `?triviasetup` — create/configure `#trivia` and start a new question every 20 minutes. Correct answers earn one point.

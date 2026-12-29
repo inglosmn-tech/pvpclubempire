@@ -417,8 +417,10 @@ class SMPCog(commands.Cog):
         code = secrets.token_urlsafe(32)
         try:
             await ctx.author.send(
-                "Run this in the **Minecraft server console**, not in chat:\n"
-                f"```\nsmpdiscord link {code}\n```"
+                "Open `plugins/IngloSMPDiscord/config.yml` in your Minecraft host's file manager and change the `secret` line to:\n"
+                f"```\nsecret: \"{code}\"\n```"
+                "Save the file and restart the Minecraft server.\n"
+                "⚠️ **Don't put this code in a command, the console or chat.** Commands are posted publicly in the antiadminabuse channel.\n"
                 "Keep it private. Anyone with this code can whitelist players and post announcements. "
                 "Running `?smplink` again makes a new code and disables this one.")
         except discord.Forbidden:

@@ -257,6 +257,16 @@ async def check_stats() -> None:
     await runner.cleanup()
 
 
+async def check_smplink() -> None:
+    cog, guild, _, _, _ = make_cog()
+    ctx = NS(guild=guild, author=NS(send=AsyncMock()), reply=AsyncMock())
+    await cog.smplink.callback(cog, ctx)
+    text, code = ctx.author.send.await_args.args[0], cog.smp_config(1)["secret"]
+    assert f'secret: "{code}"' in text and "config.yml" in text
+    assert "smpdiscord link" not in text  # commands are posted publicly
+    assert code not in ctx.reply.await_args.args[0]
+
+
 async def main() -> None:
     check_tier_selection()
     for kind in ("start", "dimension_soon", "dimension_open", "boss_soon", "boss_open", "event"):
@@ -265,6 +275,7 @@ async def main() -> None:
     await check_link()
     await check_chat()
     await check_stats()
+    await check_smplink()
     print("SMP checks passed.")
 
 
