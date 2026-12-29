@@ -193,6 +193,70 @@ async def check_chat() -> None:
     await runner.cleanup()
 
 
+async def check_stats() -> None:
+    cog, guild, _, _, _ = make_cog()
+    config = cog.smp_config(1)
+    board_channel = MagicMock(spec=discord.TextChannel)
+    board_channel.id, board_channel.name = 9, "『🏆』-smp-leaderboard"
+    board_channel.send = AsyncMock(return_value=NS(id=99))
+    edit = AsyncMock()
+    board_channel.get_partial_message.return_value = NS(edit=edit)
+    category = MagicMock(spec=discord.CategoryChannel)
+    category.text_channels, category.overwrites = [], {}
+    config["category_id"] = 4
+    guild.get_channel = {4: category, 9: board_channel}.get
+    guild.default_role = object()
+    guild.create_text_channel = AsyncMock(return_value=board_channel)
+    cog.bot.default_status = "idle"
+    assert cog.status_text() == "idle"
+    runner, port = await serve(cog, 0)
+    async with aiohttp.ClientSession() as session:
+        async def sync(**extra):
+            stamp = str(int(time.time()))
+            body = json.dumps({"nonce": "n", "status": {"whitelist": True, "players": ["Notch"]}, "events": [], "results": [], **extra})
+            async with session.post(f"http://127.0.0.1:{port}/smp/sync", data=body,
+                                    headers={"X-SMP-Time": stamp, "X-SMP-Signature": smp.sign(SECRET, stamp, body)}) as r:
+                assert r.status == 200
+                return await r.json()
+
+        await sync()
+        assert cog.status_text() == "1 player on the SMP" and not cog.last_sync[1]["stats"]
+        board = {"kills": [{"name": "Not_ch", "value": "1,204"}], "playtime": [], "wanted": [], "hunters": []}
+        for _ in range(2):
+            await sync(board=board)
+            await asyncio.sleep(0.05)
+        guild.create_text_channel.assert_awaited_once()
+        board_channel.send.assert_awaited_once()  # posted once, edited after that
+        edit.assert_awaited_once()
+        fields = board_channel.send.await_args.kwargs["embed"].fields
+        assert fields[0].value == "🥇 **Not\\_ch** · 1,204" and fields[1].value == "Nobody yet"
+
+        def ctx():
+            typing = MagicMock()
+            typing.__aenter__, typing.__aexit__ = AsyncMock(), AsyncMock(return_value=False)
+            return NS(guild=guild, author=NS(id=21), reply=AsyncMock(), typing=lambda: typing)
+
+        unlinked = ctx()
+        await cog.stats.callback(cog, unlinked, who="")
+        assert "don't know your Minecraft account" in unlinked.reply.await_args.args[0]
+        config["whitelist"] = {"21": {**PROFILE, "state": "added"}}
+        await sync(stats=[])
+        asked = ctx()
+        task = asyncio.create_task(cog.stats.callback(cog, asked, who=""))
+        await asyncio.sleep(0.05)
+        assert (await sync(stats=[]))["stats"] == [PROFILE["uuid"]]
+        assert "stats" not in await sync(stats=[])
+        dashed = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+        await sync(stats=[{"uuid": dashed, "values": [{"name": "Kills", "value": "7"}]}])
+        await asyncio.wait_for(task, 2)
+        embed = asked.reply.await_args.kwargs["embed"]
+        assert (embed.fields[0].name, embed.fields[0].value) == ("Kills", "7")
+        assert not cog.stats_waiting
+    line = smp.chat_line({"kind": "bounty", "name": "Notch", "text": "There is a bounty"}, config)
+    assert line == ("Notch", None, "🎯 **There is a bounty**")
+    await runner.cleanup()
+
+
 async def main() -> None:
     check_tier_selection()
     for kind in ("start", "dimension_soon", "dimension_open", "boss_soon", "boss_open", "event"):
@@ -200,7 +264,17 @@ async def main() -> None:
     assert smp.announcement_text({"type": "other"}) is None
     await check_link()
     await check_chat()
+    await check_stats()
     print("SMP checks passed.")
+
+
+async def ask_stats(cog, seconds: int):
+    """Stats of the test player, asked for near the end. Offline-mode UUIDs follow from the name."""
+    import hashlib, uuid
+    raw = bytearray(hashlib.md5(b"OfflinePlayer:Tester_1").digest())
+    raw[6], raw[8] = raw[6] & 0x0F | 0x30, raw[8] & 0x3F | 0x80
+    await asyncio.sleep(seconds - 8)
+    return await asyncio.wait_for(cog.fetch_stats(1, uuid.UUID(bytes=bytes(raw)).hex), 7)
 
 
 async def serve_for_plugin(port: int, seconds: int) -> None:
@@ -211,12 +285,15 @@ async def serve_for_plugin(port: int, seconds: int) -> None:
     cog.post_line = AsyncMock()
     cog.to_game[1] = deque([{"id": 1, "name": "Tester", "text": text, "time": time.time() + seconds}
                             for text in ("hello from discord", "§cno colours <red>or tags", *sys.argv[4:])])
+    cog.update_leaderboard = AsyncMock()
     task = asyncio.create_task(cog.post_game_chat())
     runner, _ = await serve(cog, port)
+    asked = asyncio.create_task(ask_stats(cog, seconds))
     await asyncio.sleep(seconds)
     task.cancel()
     print(json.dumps({"titles": [c.kwargs["embed"].title for c in channel.send.await_args_list],
                       "chat": [c.args[1:] for c in cog.post_line.await_args_list],
+                      "board": cog.boards.get(1), "stats": asked.result() if asked.done() and not asked.exception() else None,
                       "players": cog.last_sync.get(1, {}).get("players"),
                       "whitelist": cog.smp_config(1)["whitelist"]["21"]["state"]}, ensure_ascii=False))
     await runner.cleanup()

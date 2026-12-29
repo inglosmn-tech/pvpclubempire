@@ -79,6 +79,8 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `?ticketsetup` — create the ticket panel.
 - `?eventsetup #events` — configure events and the Event Ping opt-in panel.
 - `?online` — show who is on the Minecraft server.
+- `?stats [@someone or Minecraft name]` — SMP stats. Your own account is the one you typed in the whitelist channel.
+- `smp-leaderboard` and the player count in the bot's status update by themselves (plugin 1.2.0 or newer).
 - `smp-chat` is linked with the in-game chat both ways (plugin 1.1.0 or newer). Server addresses are masked until `?smpip` makes the IP public. Player heads need the *Manage Webhooks* permission.
 - `?smpsetup` — create the Minecraft SMP category, channels and the claimable `SMP Ping` role, and move the existing `antiadminabuse` channel into it. Safe to run again.
 - `?smpip <ip>` — set the server IP shown in `#smp-ip`. Shows `???` until it is set.

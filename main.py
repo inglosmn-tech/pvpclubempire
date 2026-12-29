@@ -1352,12 +1352,16 @@ async def nickname(interaction: discord.Interaction, member: discord.Member, nic
     )
 
 
+DEFAULT_STATUS = "Minecraft PvP • Community Events"
+bot.default_status = DEFAULT_STATUS
+
+
 @bot.event
 async def on_ready():
     log.info("Logged in as %s (%s)", bot.user, bot.user.id if bot.user else "unknown")
     if bot.user:
         await bot.change_presence(
-            activity=discord.Activity(type=discord.ActivityType.watching, name="Minecraft PvP • Community Events")
+            activity=discord.Activity(type=discord.ActivityType.watching, name=DEFAULT_STATUS)
         )
 
 

@@ -25,6 +25,7 @@ SMP_TEXT_CHANNELS = (
     ("announcements", "『🔔』 smp-announcements", True),
     ("ip", "『🌐』 smp-ip", True),
     ("whitelist", "『📝』 smp-whitelist", False),
+    ("leaderboard", "『🏆』 smp-leaderboard", True),
     ("chat", "『💬』 smp-chat", False),
     ("media", "『📸』 smp-media", False),
 )
@@ -168,11 +169,31 @@ def chat_line(item: dict, config: dict) -> tuple[str, str | None, str] | None:
         return name, None, f"🟢 **{safe}** joined the server"
     if kind == "quit":
         return name, None, f"🔴 **{safe}** left the server"
+    if kind == "bounty" and text:
+        return name, None, f"🎯 **{text}**"
     if kind == "death" and text:
         return name, None, f"💀 {text}"
     if kind == "advancement" and text:
         return name, None, f"🏆 {text}"
     return None
+
+
+def leaderboard_embed(board: dict) -> discord.Embed:
+    """The leaderboard message. Values arrive already formatted by the plugin."""
+    embed = discord.Embed(title="🏆 SMP leaderboard", colour=discord.Colour(0x57D69A))
+    for key, title in (("kills", "⚔️ Most kills"), ("playtime", "⏱️ Most playtime"),
+                       ("wanted", "🎯 Most wanted"), ("hunters", "💎 Best bounty hunters")):
+        lines = []
+        for row in list(board.get(key) or [])[:10]:
+            if isinstance(row, dict):
+                place = ("🥇", "🥈", "🥉")[len(lines)] if len(lines) < 3 else f"`{len(lines) + 1}.`"
+                name = discord.utils.escape_markdown(str(row.get("name"))[:16])
+                lines.append(f"{place} **{name}** · {str(row.get('value'))[:20]}")
+        embed.add_field(name=title, value="\n".join(lines) or "Nobody yet", inline=True)
+        if key == "playtime":
+            embed.add_field(name="\u200b", value="\u200b", inline=False)
+    embed.set_footer(text="Bounties are in diamonds. Updated every 5 minutes while the server is online.")
+    return embed
 
 
 def skip_sync_access_log(record: logging.LogRecord) -> bool:
@@ -248,16 +269,24 @@ class SMPCog(commands.Cog):
         self.from_game: asyncio.Queue = asyncio.Queue(maxsize=300)
         self.webhooks: dict[int, discord.Webhook] = {}
         self.chat_task: asyncio.Task | None = None
+        self.status_task: asyncio.Task | None = None
+        self.shown_status: str | None = None
+        self.stats_wanted: dict[int, set[str]] = {}
+        self.stats_waiting: dict[tuple[int, str], asyncio.Future] = {}
+        self.boards: dict[int, dict] = {}
+        self.board_busy: set[int] = set()
 
     async def cog_load(self):
         self.bot.add_view(PingRoleView(self))
         logging.getLogger("aiohttp.access").addFilter(skip_sync_access_log)
         self.chat_task = asyncio.create_task(self.post_game_chat())
+        self.status_task = asyncio.create_task(self.keep_status())
 
     async def cog_unload(self):
         logging.getLogger("aiohttp.access").removeFilter(skip_sync_access_log)
-        if self.chat_task:
-            self.chat_task.cancel()
+        for task in (self.chat_task, self.status_task):
+            if task:
+                task.cancel()
 
     def smp_config(self, guild_id: int) -> dict:
         return self.bot.store.data.setdefault("smp_config", {}).setdefault(str(guild_id), {})
@@ -310,15 +339,7 @@ class SMPCog(commands.Cog):
             for key, name, read_only in SMP_TEXT_CHANNELS:
                 channel = next((c for c in category.text_channels if channel_key(c.name) == channel_key(name)), None)
                 if channel is None:
-                    overwrites = dict(category.overwrites)
-                    if read_only:
-                        everyone = overwrites.get(guild.default_role, discord.PermissionOverwrite())
-                        everyone.update(send_messages=False, create_public_threads=False,
-                                        create_private_threads=False, send_messages_in_threads=False)
-                        overwrites[guild.default_role] = everyone
-                        mine = overwrites.get(guild.me, discord.PermissionOverwrite())
-                        mine.update(view_channel=True, send_messages=True, embed_links=True, read_message_history=True)
-                        overwrites[guild.me] = mine
+                    overwrites = self.read_only_overwrites(guild, category) if read_only else dict(category.overwrites)
                     channel = await guild.create_text_channel(
                         name, category=category, overwrites=overwrites, reason=reason,
                         slowmode_delay=5 if key == "whitelist" else 0)
@@ -442,6 +463,57 @@ class SMPCog(commands.Cog):
             text += "\n" + ", ".join(discord.utils.escape_markdown(n) for n in names[:60])
         await ctx.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
+    @commands.command(name="stats")
+    @commands.guild_only()
+    @commands.cooldown(1, 5, commands.BucketType.user)
+    async def stats(self, ctx: commands.Context, *, who: str = ""):
+        """Show SMP stats: yours, those of @someone, or of a Minecraft username."""
+        config = self.smp_config(ctx.guild.id)
+        accounts = config.get("whitelist", {})
+        mention = re.fullmatch(r"<@!?(\d+)>", who.strip())
+        if mention or not who.strip():
+            entry = accounts.get(mention.group(1) if mention else str(ctx.author.id))
+            if not entry or entry.get("state") != "added":
+                where = f"<#{config['whitelist_channel_id']}>" if config.get("whitelist_channel_id") else "the whitelist channel"
+                text = ("They haven't linked a Minecraft account yet." if mention else
+                        f"I don't know your Minecraft account yet. Type your username in {where} to link it.")
+                await ctx.reply(text, mention_author=False)
+                return
+            profile = entry
+        else:
+            if not USERNAME.fullmatch(who.strip()):
+                await ctx.reply("Use `?stats`, `?stats @someone` or `?stats MinecraftName`.", mention_author=False)
+                return
+            try:
+                profile = await self.lookup(who.strip())
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                await ctx.reply("I couldn't check that username right now. Try again in a minute.", mention_author=False)
+                return
+            if profile is None:
+                await ctx.reply("There's no Minecraft Java account with that name.", mention_author=False)
+                return
+        last = self.last_sync.get(ctx.guild.id)
+        if last is None or time.time() - last["time"] > 30:
+            await ctx.reply("The Minecraft server is offline right now, so I can't get the stats.", mention_author=False)
+            return
+        if not last["stats"]:
+            await ctx.reply("Stats will work once the Minecraft server has the newest plugin.", mention_author=False)
+            return
+        async with ctx.typing():
+            values = await self.fetch_stats(ctx.guild.id, profile["uuid"].replace("-", ""))
+        if values is None:
+            await ctx.reply("The Minecraft server didn't answer. Try again in a moment.", mention_author=False)
+            return
+        name = discord.utils.escape_markdown(profile["name"])
+        if not values:
+            await ctx.reply(f"**{name}** hasn't played on the SMP yet.", mention_author=False)
+            return
+        embed = discord.Embed(title=f"📊 {name}", colour=discord.Colour(0x57D69A))
+        embed.set_thumbnail(url=f"https://mc-heads.net/avatar/{profile['uuid']}/128")
+        for row in values[:20]:
+            embed.add_field(name=str(row["name"])[:60], value=str(row["value"])[:60] or "0", inline=True)
+        await ctx.reply(embed=embed, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+
     def register_web_routes(self, app: web.Application):
         app.router.add_post("/smp/sync", self.web_sync)
 
@@ -468,6 +540,8 @@ class SMPCog(commands.Cog):
             status = dict(payload["status"])
             # Missing in plugin 1.0.0, which has no chat link.
             chat = [c for c in payload["chat"] if isinstance(c, dict)][:50] if "chat" in payload else None
+            board = payload.get("board") if isinstance(payload.get("board"), dict) else None
+            stats = [s for s in payload.get("stats") or [] if isinstance(s, dict)][:50]
             players = [str(n)[:16] for n in status.get("players") or []][:200]
         except (ValueError, KeyError, TypeError):
             return web.json_response({"error": "bad request"}, status=400)
@@ -475,7 +549,18 @@ class SMPCog(commands.Cog):
         if guild is None:
             return web.json_response({"error": "not ready"}, status=503)
         self.last_sync[guild_id] = {"time": time.time(), "whitelist_on": bool(status.get("whitelist")),
-                                    "players": players, "chat": chat is not None}
+                                    "players": players, "chat": chat is not None,
+                                    "stats": "stats" in payload}  # plugin 1.2.0 and newer
+        for item in stats:
+            values = [v for v in item.get("values") or [] if isinstance(v, dict) and "name" in v and "value" in v]
+            future = self.stats_waiting.get((guild_id, str(item.get("uuid")).replace("-", "")))
+            if future and not future.done():
+                future.set_result(values)
+        if board is not None:
+            self.boards[guild_id] = board
+            if guild_id not in self.board_busy:
+                self.board_busy.add(guild_id)
+                asyncio.create_task(self.update_leaderboard(guild))
         async with self.sync_lock:
             accepted = [e["key"] for e in events[:20]
                         if isinstance(e, dict) and isinstance(e.get("key"), str) and await self.announce(guild, e)]
@@ -489,6 +574,8 @@ class SMPCog(commands.Cog):
             self.receive_game_chat(guild_id, chat)
             waiting = self.to_game.pop(guild_id, ())
             answer["chat"] = [{"name": m["name"], "text": m["text"]} for m in waiting if time.time() - m["time"] < 60]
+        if wanted := self.stats_wanted.pop(guild_id, None):
+            answer["stats"] = sorted(wanted)
         reply = json.dumps(answer)
         return web.Response(text=reply, content_type="application/json", headers={"X-SMP-Signature": sign(secret, nonce, reply)})
 
@@ -519,6 +606,94 @@ class SMPCog(commands.Cog):
         del seen[:-200]
         await self.bot.store.save()
         return True
+
+    # --- Status, stats and leaderboard ---
+
+    async def fetch_stats(self, guild_id: int, uuid: str) -> list | None:
+        """Ask the plugin for one player's numbers; it picks the question up with its next call."""
+        key = (guild_id, uuid)
+        future = self.stats_waiting.get(key)
+        if future is None:
+            future = self.stats_waiting[key] = asyncio.get_running_loop().create_future()
+            self.stats_wanted.setdefault(guild_id, set()).add(uuid)
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), 12)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            if self.stats_waiting.get(key) is future:
+                del self.stats_waiting[key]
+
+    def status_text(self) -> str:
+        """What the bot shows under its name."""
+        now = time.time()
+        counts = [len(s["players"]) for s in self.last_sync.values() if now - s["time"] < 60]
+        if not counts:
+            return self.bot.default_status
+        return f"{sum(counts)} player{'' if sum(counts) == 1 else 's'} on the SMP"
+
+    async def keep_status(self):
+        await self.bot.wait_until_ready()
+        while True:
+            text = self.status_text()
+            if text != self.shown_status:
+                try:
+                    await self.bot.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name=text))
+                    self.shown_status = text
+                except Exception:
+                    log.exception("Could not update the status")
+            await asyncio.sleep(20)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        self.shown_status = None  # a new session starts with the default status
+
+    async def update_leaderboard(self, guild: discord.Guild):
+        try:
+            config = self.smp_config(guild.id)
+            if "leaderboard_channel_id" not in config:
+                await self.create_leaderboard_channel(guild, config)
+            channel = guild.get_channel(int(config.get("leaderboard_channel_id") or 0))
+            if not isinstance(channel, discord.TextChannel):
+                return  # deleted on purpose; ?smpsetup brings it back
+            embed = leaderboard_embed(self.boards[guild.id])
+            if config.get("leaderboard_message_id"):
+                try:
+                    await channel.get_partial_message(int(config["leaderboard_message_id"])).edit(embed=embed)
+                    return
+                except discord.NotFound:
+                    pass
+            message = await channel.send(embed=embed)
+            config["leaderboard_message_id"] = message.id
+            await self.bot.store.save()
+        except Exception:
+            log.exception("Could not update the SMP leaderboard")
+        finally:
+            self.board_busy.discard(guild.id)
+
+    async def create_leaderboard_channel(self, guild: discord.Guild, config: dict):
+        category = guild.get_channel(int(config.get("category_id") or 0))
+        if not isinstance(category, discord.CategoryChannel):
+            return
+        name = next(n for key, n, _ in SMP_TEXT_CHANNELS if key == "leaderboard")
+        channel = next((c for c in category.text_channels if channel_key(c.name) == channel_key(name)), None)
+        if channel is None:
+            channel = await guild.create_text_channel(
+                name, category=category, overwrites=self.read_only_overwrites(guild, category), reason="SMP leaderboard")
+        config["leaderboard_channel_id"] = channel.id
+        await self.bot.store.save()
+
+    @staticmethod
+    def read_only_overwrites(guild: discord.Guild, category: discord.CategoryChannel) -> dict:
+        overwrites = dict(category.overwrites)
+        everyone = overwrites.get(guild.default_role, discord.PermissionOverwrite())
+        everyone.update(send_messages=False, create_public_threads=False,
+                        create_private_threads=False, send_messages_in_threads=False)
+        overwrites[guild.default_role] = everyone
+        mine = overwrites.get(guild.me, discord.PermissionOverwrite())
+        mine.update(view_channel=True, send_messages=True, embed_links=True, read_message_history=True)
+        overwrites[guild.me] = mine
+        return overwrites
 
     # --- Chat link ---
 
