@@ -1,10 +1,10 @@
 [
   [
-    {"title": "⛏️ INGLO SMP · the guide", "colour": "B47CFF", "text": [
-      "A survival SMP with daily bosses, hourly events, strength, bounties and fair fights.",
+    {"title": "⛏️ PvP Club Empire SMP", "colour": "B47CFF", "text": [
+      "A survival SMP with daily bosses, random events, strength, bounties and fair fights.",
       "**Java 1.21.11** · hard difficulty · 20 player slots · whitelist only · no Bedrock",
       "",
-      "🚀 **Opens:** <t:1799424000:F> (<t:1799424000:R>)",
+      "🚀 **Start:** the date is coming soon in {announcements}. You can already join and look around spawn.",
       "🌐 **IP:** {ip}",
       "📝 **Whitelist:** type your Minecraft username in {whitelist}",
       "🔔 **News and pings:** {announcements}",
@@ -14,8 +14,8 @@
       "**Day 1** · The start. Everyone is launched from spawn and the border opens to **5000 × 5000**.",
       "**Day 3** · The **Nether** opens, 48 hours after the start.",
       "**Day 7** · The **End** opens, 144 hours after the start.",
-      "**Every day, 21:00** (Amsterdam time) · A boss rift opens.",
-      "**Every hour** · A random event, when at least 3 players are online.",
+      "**Every day, <t:1798747200:t>** (your own time) · A boss rift opens.",
+      "**Every 3 hours** · A random event, when at least 3 players are online.",
       "",
       "Before the start you can walk around spawn, but not mine, build, craft or fight. Check the gates with `/dimensions`."]}
   ],
@@ -29,8 +29,8 @@
       "• PvP is off at spawn."]},
     {"title": "🚫 Gear rules and limits", "colour": "FF7A5C", "text": [
       "• **Diamond is the best gear.** Netherite gear turns into diamond with the same enchants.",
-      "• **Only one mace** exists on the whole server. See who has it with `/mace`.",
-      "• Crystals, beds, respawn anchors and TNT minecarts can't be used as weapons.",
+      "• **Only one mace** exists on the whole server.",
+      "• Crystals, beds and respawn anchors can't be used as weapons, and TNT minecarts are nerfed.",
       "",
       "**The most you can carry** (shulkers and bundles count, your ender chest doesn't):",
       "Ender pearls **16** · XP bottles **64** · Golden apples **16** · Enchanted golden apples **1** · Totems **2** · Cobwebs **16** · Wind charges **16**"]},
@@ -106,7 +106,7 @@
       "`/ec` · your ender chest anywhere",
       "`/graves` · where your graves are",
       "`/strength` · your strength",
-      "`/mace` · who has the mace",
+      "`/mace` · whether the mace has been made",
       "`/stats` · `/profile` · `/leaderboard` · how everyone is doing",
       "`/achievements` · `/titles` · `/trails` · goals and cosmetics",
       "`/parkour top` · the fastest runs",
