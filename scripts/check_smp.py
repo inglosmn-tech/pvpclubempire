@@ -267,6 +267,48 @@ async def check_smplink() -> None:
     assert code not in ctx.reply.await_args.args[0]
 
 
+async def check_info() -> None:
+    cog, guild, _, _, _ = make_cog()
+    config = cog.smp_config(1)
+    for message in smp.info_messages(config):
+        assert 1 <= len(message) <= 10 and sum(len(e) for e in message) <= 6000
+        assert all(e.title and len(e.title) <= 256 and 0 < len(e.description) <= 4096 for e in message)
+        text = " ".join(e.description for e in message)
+        assert "{" not in text and not smp.SERVER_ADDRESS.search(text)
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id, channel.name = 8, "『📖』-smp-info"
+    category = MagicMock(spec=discord.CategoryChannel)
+    category.text_channels, category.overwrites = [], {}
+    config["category_id"] = 4
+    guild.name, guild.default_role = "Discord Club", object()
+    guild.me = MagicMock()
+    guild.me.display_avatar.url = "https://x/a.png"
+    guild.get_channel = {4: category, 8: channel}.get
+    guild.create_text_channel = AsyncMock(return_value=channel)
+    ids = iter(range(100, 200))
+    hook = NS(send=AsyncMock(side_effect=lambda **_: NS(id=next(ids))), edit_message=AsyncMock(), delete_message=AsyncMock())
+    cog.webhooks[8] = hook
+    count = len(smp.info_messages(config))
+    await cog.update_info(guild)
+    guild.create_text_channel.assert_awaited_once()
+    assert guild.create_text_channel.await_args.kwargs["overwrites"][guild.default_role].send_messages is False
+    assert hook.send.await_count == count and len(config["info_message_ids"]) == count
+    assert "discord" not in hook.send.await_args.kwargs["username"].lower()  # Discord refuses that name
+    await cog.update_info(guild)  # nothing changed: a restart posts and edits nothing
+    assert hook.send.await_count == count and not hook.edit_message.await_count
+    config["info_version"] = "older"
+    await cog.update_info(guild)
+    assert hook.send.await_count == count and hook.edit_message.await_count == count
+    config["info_version"] = "older"
+    hook.edit_message.side_effect = discord.NotFound(NS(status=404, reason=""), "gone")
+    await cog.update_info(guild)
+    assert hook.send.await_count == 2 * count and hook.delete_message.await_count == count
+    guild.get_channel = {4: category}.get
+    config["info_version"] = "older"
+    await cog.update_info(guild)  # a deleted channel stays deleted
+    guild.create_text_channel.assert_awaited_once()
+
+
 async def main() -> None:
     check_tier_selection()
     for kind in ("start", "dimension_soon", "dimension_open", "boss_soon", "boss_open", "event"):
@@ -276,6 +318,7 @@ async def main() -> None:
     await check_chat()
     await check_stats()
     await check_smplink()
+    await check_info()
     print("SMP checks passed.")
 
 

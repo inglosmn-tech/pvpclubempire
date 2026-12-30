@@ -10,6 +10,7 @@ import re
 import secrets
 import time
 from collections import deque
+from pathlib import Path
 
 import aiohttp
 import discord
@@ -23,12 +24,14 @@ SMP_CATEGORY = "⛏️ | MINECRAFT SMP"
 # key, Discord name, read-only for members
 SMP_TEXT_CHANNELS = (
     ("announcements", "『🔔』 smp-announcements", True),
+    ("info", "『📖』 smp-info", True),
     ("ip", "『🌐』 smp-ip", True),
     ("whitelist", "『📝』 smp-whitelist", False),
     ("leaderboard", "『🏆』 smp-leaderboard", True),
     ("chat", "『💬』 smp-chat", False),
     ("media", "『📸』 smp-media", False),
 )
+INFO_FILE = Path(__file__).with_name("smp_info.json")
 SMP_VOICE_CHANNEL = "『🔊』 SMP Voice"
 ADMIN_ABUSE_CHANNELS = {"aaa", "antiadminabuse"}
 PING_ROLE_NAME = "SMP Ping"
@@ -196,6 +199,19 @@ def leaderboard_embed(board: dict) -> discord.Embed:
     return embed
 
 
+def info_messages(config: dict) -> list[list[discord.Embed]]:
+    """The smp-info guide: a list of messages, each a list of embeds. {ip} etc. become channel links."""
+    def fill(text: str) -> str:
+        for key, name, _ in SMP_TEXT_CHANNELS:
+            channel_id = config.get(f"{key}_channel_id")
+            text = text.replace("{" + key + "}", f"<#{channel_id}>" if channel_id else f"**{channel_key(name)}**")
+        return text
+
+    return [[discord.Embed(title=part["title"], description=fill("\n".join(part["text"])),
+                           colour=discord.Colour(int(part["colour"], 16))) for part in message]
+            for message in json.loads(INFO_FILE.read_text(encoding="utf-8"))]
+
+
 def skip_sync_access_log(record: logging.LogRecord) -> bool:
     """The plugin calls every two seconds; only log the calls that fail."""
     line = record.getMessage()
@@ -275,6 +291,7 @@ class SMPCog(commands.Cog):
         self.stats_waiting: dict[tuple[int, str], asyncio.Future] = {}
         self.boards: dict[int, dict] = {}
         self.board_busy: set[int] = set()
+        self.info_lock = asyncio.Lock()
 
     async def cog_load(self):
         self.bot.add_view(PingRoleView(self))
@@ -387,6 +404,7 @@ class SMPCog(commands.Cog):
 
             await self.bot.store.save()
             await self.update_ip_panel(guild)
+            await self.update_info(guild)
             ip = config.get("ip") or UNKNOWN_IP
             await ctx.reply(f"✅ **{category.name}** is ready.\n" + "\n".join(lines)
                             + f"\nIP shown to members: `{ip}`. When you want it public, use `?smpip <ip>`."
@@ -649,12 +667,56 @@ class SMPCog(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self):
         self.shown_status = None  # a new session starts with the default status
+        for guild in self.bot.guilds:
+            if self.smp_config(guild.id).get("category_id"):
+                await self.update_info(guild)
+
+    async def update_info(self, guild: discord.Guild):
+        """Post the guide in smp-info, and edit it when its text changed."""
+        try:
+            async with self.info_lock:
+                config = self.smp_config(guild.id)
+                if "info_channel_id" not in config:
+                    await self.create_channel(guild, config, "info")
+                channel = guild.get_channel(int(config.get("info_channel_id") or 0))
+                if not isinstance(channel, discord.TextChannel):
+                    return  # deleted on purpose; ?smpsetup brings it back
+                messages = info_messages(config)
+                version = hashlib.sha256(json.dumps([[e.to_dict() for e in m] for m in messages]).encode()).hexdigest()
+                if config.get("info_version") == version and config.get("info_posted_in") == channel.id:
+                    return
+                hook = await self.chat_webhook(channel)
+                old = config.get("info_message_ids", []) if config.get("info_posted_in") == channel.id else []
+                if len(old) == len(messages):
+                    try:
+                        for message_id, embeds in zip(old, messages):
+                            await hook.edit_message(int(message_id), embeds=embeds)
+                        config["info_version"] = version
+                        await self.bot.store.save()
+                        return
+                    except discord.NotFound:
+                        pass  # one was deleted: post them all again, in order
+                for message_id in old:
+                    try:
+                        await hook.delete_message(int(message_id))
+                    except discord.NotFound:
+                        pass
+                look = {"username": f"{guild.name} SMP"[:80], "avatar_url": guild.me.display_avatar.url}
+                look["username"] = re.sub(r"(?i)discord|clyde", lambda m: m.group()[0] + "." + m.group()[1:], look["username"])
+                config.update(info_message_ids=[], info_posted_in=channel.id, info_version=None)
+                for embeds in messages:
+                    sent = await hook.send(embeds=embeds, wait=True, **look)
+                    config["info_message_ids"].append(sent.id)
+                config["info_version"] = version
+                await self.bot.store.save()
+        except Exception:
+            log.exception("Could not update smp-info")
 
     async def update_leaderboard(self, guild: discord.Guild):
         try:
             config = self.smp_config(guild.id)
             if "leaderboard_channel_id" not in config:
-                await self.create_leaderboard_channel(guild, config)
+                await self.create_channel(guild, config, "leaderboard")
             channel = guild.get_channel(int(config.get("leaderboard_channel_id") or 0))
             if not isinstance(channel, discord.TextChannel):
                 return  # deleted on purpose; ?smpsetup brings it back
@@ -673,16 +735,22 @@ class SMPCog(commands.Cog):
         finally:
             self.board_busy.discard(guild.id)
 
-    async def create_leaderboard_channel(self, guild: discord.Guild, config: dict):
+    async def create_channel(self, guild: discord.Guild, config: dict, key: str):
         category = guild.get_channel(int(config.get("category_id") or 0))
         if not isinstance(category, discord.CategoryChannel):
             return
-        name = next(n for key, n, _ in SMP_TEXT_CHANNELS if key == "leaderboard")
+        name = next(n for k, n, _ in SMP_TEXT_CHANNELS if k == key)
         channel = next((c for c in category.text_channels if channel_key(c.name) == channel_key(name)), None)
         if channel is None:
             channel = await guild.create_text_channel(
-                name, category=category, overwrites=self.read_only_overwrites(guild, category), reason="SMP leaderboard")
-        config["leaderboard_channel_id"] = channel.id
+                name, category=category, overwrites=self.read_only_overwrites(guild, category), reason=f"SMP {key}")
+            above = guild.get_channel(int(config.get("announcements_channel_id") or 0))
+            if key == "info" and above:
+                try:
+                    await channel.move(after=above, reason="SMP info")
+                except (discord.HTTPException, ValueError):
+                    log.warning("Could not move smp-info up")
+        config[f"{key}_channel_id"] = channel.id
         await self.bot.store.save()
 
     @staticmethod
@@ -758,7 +826,7 @@ class SMPCog(commands.Cog):
         hook = self.webhooks.get(channel.id)
         if hook is None:
             mine = [h for h in await channel.webhooks() if h.user == self.bot.user and h.token]
-            hook = mine[0] if mine else await channel.create_webhook(name="SMP chat", reason="Minecraft chat link")
+            hook = mine[0] if mine else await channel.create_webhook(name="SMP", reason="Minecraft SMP")
             self.webhooks[channel.id] = hook
         return hook
 
