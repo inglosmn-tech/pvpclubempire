@@ -30,10 +30,12 @@
     {"title": "🚫 Gear rules and limits", "colour": "FF7A5C", "text": [
       "• **Diamond is the best gear.** Netherite gear turns into diamond with the same enchants.",
       "• **Only one mace** exists on the whole server.",
-      "• Crystals, beds and respawn anchors can't be used as weapons, and TNT minecarts are nerfed.",
+      "• Crystals, beds and respawn anchors can't be used as weapons.",
+      "• **TNT minecarts** do 40% of their normal damage to players.",
+      "• **One totem per fight** can save you. Extra totems work again when combat ends.",
       "",
       "**The most you can carry** (shulkers and bundles count, your ender chest doesn't):",
-      "Ender pearls **16** · XP bottles **64** · Golden apples **16** · Enchanted golden apples **1** · Totems **2** · Cobwebs **16** · Wind charges **16**"]},
+      "Ender pearls **16** · XP bottles **64** · Golden apples **16** · Cobwebs **16** · Wind charges **16**"]},
     {"title": "💪 Strength", "colour": "FF3FA4", "text": [
       "Your strength changes how hard you hit. Everyone starts at **1**, the most is **3**.",
       "• **Kill a player:** you gain 1 and they lose 1. Already at 3? You get a strength item instead.",
@@ -106,7 +108,7 @@
       "`/ec` · your ender chest anywhere",
       "`/graves` · where your graves are",
       "`/strength` · your strength",
-      "`/mace` · whether the mace has been made",
+      "`/mace` · whether the only mace has been made",
       "`/stats` · `/profile` · `/leaderboard` · how everyone is doing",
       "`/achievements` · `/titles` · `/trails` · goals and cosmetics",
       "`/parkour top` · the fastest runs",
