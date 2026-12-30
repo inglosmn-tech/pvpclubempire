@@ -39,7 +39,8 @@
         "• No elytra, no spears and no flying in combat.",
         "• You can't enter spawn, use portals, or use most teleport commands.",
         "• Ender pearls and chorus fruit still work, just not into spawn.",
-        "• PvP is off at spawn."
+        "• PvP is off at spawn.",
+        "• When you die, your items drop where you died."
       ]
     },
     {
@@ -47,7 +48,7 @@
       "colour": "FF7A5C",
       "text": [
         "• **Diamond is the best gear.** Netherite gear turns into diamond with the same enchants.",
-        "• **Only one mace and one spear** exist on the whole server.",
+        "• **Only one mace and one diamond spear** can exist on the whole server. Other spears can't be made.",
         "• Crystals, beds and respawn anchors can't be used as weapons.",
         "• **TNT minecarts** do 40% of their normal damage to players.",
         "• **One totem per fight** can save you. Extra totems work again when combat ends.",
@@ -97,11 +98,11 @@
         "🤝 **Server Challenge** · everyone works on one goal",
         "🌕 **Blood Moon** · survive waves of mobs",
         "☄️ **Meteor Strike** · mine the ores in the crater",
-        "🏃 **Manhunt** · one player against everyone",
+        "🏃 **Manhunt** · one random player is hunted by everyone",
         "🥊 **Last Man Standing** · a shrinking ring, and losing costs no items",
         "🎣 **Fishing Contest** and ⛏️ **Mining Contest** · top 3 win",
         "",
-        "Every event is announced to everyone, and everyone online takes part automatically."
+        "Every event is announced to everyone, and everyone online joins automatically."
       ]
     }
   ],
@@ -112,7 +113,7 @@
       "text": [
         "**Bounties** · Put 3 to 576 diamonds on someone's head with `/bounty <player> <amount>`. Whoever kills them gets the diamonds.",
         "**Teams** · Up to **4 players**, no friendly fire, and a private chat with `/tc`.",
-        "**Spawn parkour** · A short course that gets harder towards the end. Leave with `/pl`."
+        "**Spawn parkour** · 36 jumps with 3 checkpoints, easy at first and hard at the end. `/pl` stops your run."
       ]
     },
     {
@@ -153,7 +154,7 @@
         "`/team create` · `invite` · `accept` · `leave` · `info`, and `/tc` for team chat",
         "`/strength` · your strength",
         "`/leaderboard` · the best players",
-        "`/pl` · leave the parkour",
+        "`/pl` · stop your parkour run",
         "`/claim` · rewards that didn't fit in your inventory",
         "",
         "**In Discord:** `?online` shows who's playing, `?stats` shows your own stats."
