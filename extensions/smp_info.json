@@ -1,119 +1,163 @@
 [
   [
-    {"title": "⛏️ PvP Club Empire SMP", "colour": "B47CFF", "text": [
-      "A survival SMP with daily bosses, random events, strength, bounties and fair fights.",
-      "**Java 1.21.11** · hard difficulty · 20 player slots · whitelist only · no Bedrock",
-      "",
-      "🚀 **Start:** the date is coming soon in {announcements}. You can already join and look around spawn.",
-      "🌐 **IP:** {ip}",
-      "📝 **Whitelist:** type your Minecraft username in {whitelist}",
-      "🔔 **News and pings:** {announcements}",
-      "💬 **Talk with the game:** {chat}",
-      "🏆 **Top players:** {leaderboard}"]},
-    {"title": "🗓️ Timeline", "colour": "57D69A", "text": [
-      "**Day 1** · The start. Everyone is launched from spawn and the border opens to **5000 × 5000**.",
-      "**Day 3** · The **Nether** opens, 48 hours after the start.",
-      "**Day 7** · The **End** opens, 144 hours after the start.",
-      "**Every day, <t:1798747200:t>** (your own time) · A boss rift opens.",
-      "**Every 3 hours** · A random event, when at least 3 players are online.",
-      "",
-      "Before the start you can walk around spawn, but not mine, build, craft or fight. Check the gates with `/dimensions`."]}
+    {
+      "title": "⛏️ PvP Club Empire SMP",
+      "colour": "3FD0FF",
+      "text": [
+        "A survival SMP with daily bosses, random events, strength, bounties and fair fights.",
+        "**Java 1.21.11** · hard difficulty · 20 player slots · whitelist only · no Bedrock",
+        "",
+        "🚀 **Start:** the date is coming soon in {announcements}. You can already join and look around spawn.",
+        "🌐 **IP:** {ip}",
+        "📝 **Whitelist:** type your Minecraft username in {whitelist}",
+        "🔔 **News and pings:** {announcements}",
+        "💬 **Talk with the game:** {chat}",
+        "🏆 **Top players:** {leaderboard}"
+      ]
+    },
+    {
+      "title": "🗓️ Timeline",
+      "colour": "57D69A",
+      "text": [
+        "**Day 1** · The start. Everyone is launched from spawn and the border opens to **5000 × 5000**.",
+        "**Day 3** · The **Nether** opens, 48 hours after the start.",
+        "**Day 7** · The **End** opens, 144 hours after the start.",
+        "**Every day, <t:1798747200:t>** (your own time) · A boss rift opens.",
+        "**Every 3 hours** · A random event, when at least 3 players are online.",
+        "",
+        "Before the start you can walk around spawn, but not mine, build, craft or fight. It's always day and no mobs spawn."
+      ]
+    }
   ],
   [
-    {"title": "⚔️ Combat", "colour": "FF4D6D", "text": [
-      "Fighting someone puts you in combat for **15 seconds**.",
-      "• **Log out in combat and you die.** Server crashes and restarts don't count.",
-      "• No elytra, no spears and no flying in combat.",
-      "• You can't enter spawn, use portals, or use `/ec`, `/ah` and most teleport commands.",
-      "• Ender pearls and chorus fruit still work, just not into spawn.",
-      "• PvP is off at spawn."]},
-    {"title": "🚫 Gear rules and limits", "colour": "FF7A5C", "text": [
-      "• **Diamond is the best gear.** Netherite gear turns into diamond with the same enchants.",
-      "• **Only one mace** exists on the whole server.",
-      "• Crystals, beds and respawn anchors can't be used as weapons.",
-      "• **TNT minecarts** do 40% of their normal damage to players.",
-      "• **One totem per fight** can save you. Extra totems work again when combat ends.",
-      "",
-      "**The most you can carry** (shulkers and bundles count, your ender chest doesn't):",
-      "Ender pearls **16** · XP bottles **64** · Golden apples **16** · Cobwebs **16** · Wind charges **16**"]},
-    {"title": "💪 Strength", "colour": "FF3FA4", "text": [
-      "Your strength changes how hard you hit. Everyone starts at **1**, the most is **3**.",
-      "• **Kill a player:** you gain 1 and they lose 1. Already at 3? You get a strength item instead.",
-      "• **Die any other way:** you lose 1, and it drops as an item.",
-      "• Right-click a strength item to gain 1.",
-      "• `/strength` shows yours, `/strength withdraw <amount>` turns it into items.",
-      "",
-      "☠️ **At -3 you're banned from the SMP.** A Revive Kit or an admin can bring you back."]},
-    {"title": "🪦 Graves", "colour": "9FB8C9", "text": [
-      "When you die, your items and XP go into a grave and you get a compass that points to it.",
-      "• For **15 minutes** only you and your killer can open it.",
-      "• After **60 minutes** everything drops on the ground.",
-      "• Find yours with `/graves`."]}
+    {
+      "title": "⚔️ Combat",
+      "colour": "FF4D6D",
+      "text": [
+        "Fighting someone puts you in combat for **15 seconds**.",
+        "• **Log out in combat and you die.** Server crashes and restarts don't count.",
+        "• No elytra, no spears and no flying in combat.",
+        "• You can't enter spawn, use portals, or use most teleport commands.",
+        "• Ender pearls and chorus fruit still work, just not into spawn.",
+        "• PvP is off at spawn."
+      ]
+    },
+    {
+      "title": "🚫 Gear rules and limits",
+      "colour": "FF7A5C",
+      "text": [
+        "• **Diamond is the best gear.** Netherite gear turns into diamond with the same enchants.",
+        "• **Only one mace and one spear** exist on the whole server.",
+        "• Crystals, beds and respawn anchors can't be used as weapons.",
+        "• **TNT minecarts** do 40% of their normal damage to players.",
+        "• **One totem per fight** can save you. Extra totems work again when combat ends.",
+        "",
+        "**The most you can carry** (shulkers and bundles count, your ender chest doesn't):",
+        "Ender pearls **16** · XP bottles **64** · Golden apples **16** · Cobwebs **16** · Wind charges **16**"
+      ]
+    },
+    {
+      "title": "💪 Strength",
+      "colour": "FF3FA4",
+      "text": [
+        "Your strength changes how hard you hit. Everyone starts at **1**, the most is **3**.",
+        "• **Kill a player:** you gain 1 and they lose 1. Already at 3? You get a strength item instead.",
+        "• **Die any other way:** you lose 1, and it drops as an item.",
+        "• Right-click a strength item to gain 1.",
+        "• `/strength` shows yours, `/strength withdraw <amount>` turns it into items.",
+        "",
+        "☠️ **At -3 you're banned from the SMP.** A Revive Kit or an admin can bring you back."
+      ]
+    }
   ],
   [
-    {"title": "👹 Daily bosses", "colour": "8A5CFF", "text": [
-      "A rift opens at a random place in the Overworld, 300 to 2200 blocks from spawn. The location is announced **an hour before**. Walk in to join.",
-      "",
-      "**The seven take turns:** Ancient Golem · Nether Beast · Shadow Assassin · Wither King · Dragon Champion · Chaos Lord · Void Emperor",
-      "",
-      "• You get **3 lives**, and you never lose items in the arena.",
-      "• You have 15 minutes to win. Every win makes the next boss stronger.",
-      "• Fight hard for full rewards: diamonds, golden apples, Boss Essence, a trophy, a title and a small chance of a **boss relic**.",
-      "• **8 Boss Essence** around a golden apple makes an enchanted golden apple."]},
-    {"title": "🎉 Events", "colour": "FF9A3C", "text": [
-      "👑 **King of the Hill** · hold the hill for 2 minutes",
-      "📦 **Supply Drop** · reach the loot first",
-      "🗺️ **Treasure Hunt** · follow the clues",
-      "🗡️ **The Warlord** · beat a mini boss",
-      "💰 **Double Loot** · 15 minutes of extra drops",
-      "🤝 **Server Challenge** · everyone works on one goal",
-      "🌕 **Blood Moon** · survive waves of mobs",
-      "☄️ **Meteor Strike** · mine the ores in the crater",
-      "🏃 **Manhunt** · one player against everyone",
-      "🥊 **Last Man Standing** · a shrinking ring, and losing costs no items",
-      "🎣 **Fishing Contest** and ⛏️ **Mining Contest** · top 3 win",
-      "",
-      "See what's on with `/event`. Join Manhunt or Last Man Standing with `/event join`."]}
+    {
+      "title": "👹 Daily bosses",
+      "colour": "22B8CF",
+      "text": [
+        "A rift opens at a random place in the Overworld, 300 to 2200 blocks from spawn. The location is announced **an hour before**. Walk in to join.",
+        "",
+        "**The seven take turns:** Ancient Golem · Nether Beast · Shadow Assassin · Wither King · Dragon Champion · Chaos Lord · Void Emperor",
+        "",
+        "• You get **3 lives**, and you never lose items in the arena.",
+        "• You have 15 minutes to win. Every win makes the next boss stronger.",
+        "• Fight hard for full rewards: diamonds, golden apples, Boss Essence, a trophy and a small chance of a **boss relic**.",
+        "• **8 Boss Essence** around a golden apple makes an enchanted golden apple."
+      ]
+    },
+    {
+      "title": "🎉 Events",
+      "colour": "FF9A3C",
+      "text": [
+        "👑 **King of the Hill** · hold the hill for 2 minutes",
+        "📦 **Supply Drop** · reach the loot first",
+        "🗺️ **Treasure Hunt** · follow the clues",
+        "🗡️ **The Warlord** · beat a mini boss",
+        "💰 **Double Loot** · 15 minutes of extra drops",
+        "🤝 **Server Challenge** · everyone works on one goal",
+        "🌕 **Blood Moon** · survive waves of mobs",
+        "☄️ **Meteor Strike** · mine the ores in the crater",
+        "🏃 **Manhunt** · one player against everyone",
+        "🥊 **Last Man Standing** · a shrinking ring, and losing costs no items",
+        "🎣 **Fishing Contest** and ⛏️ **Mining Contest** · top 3 win",
+        "",
+        "Every event is announced to everyone, and everyone online takes part automatically."
+      ]
+    }
   ],
   [
-    {"title": "🎯 Bounties, teams and trading", "colour": "FFB347", "text": [
-      "**Bounties** · Put 3 to 576 diamonds on someone's head with `/bounty <player> <amount>`. Whoever kills them gets the diamonds.",
-      "**Teams** · Up to **5 players**, no friendly fire, and a private chat with `/tc`.",
-      "**Auction house** · Sell for diamonds with `/ah sell <price>`. You can have 10 items for sale, for up to 48 hours.",
-      "**Spawn parkour** · Three checkpoints, and a title and trail for your first finish."]},
-    {"title": "🏅 Rewards", "colour": "FFE08A", "text": [
-      "• **Achievements** for playtime, kills, mining, building, bosses and more, with diamonds, titles and trails.",
-      "• **Kill streaks** pay out at 5, 10 and 20 kills.",
-      "• **Star of the Week** · The best in kills, boss damage, mining and playtime win every week."]},
-    {"title": "🎙️ Voice chat and fair play", "colour": "57D69A", "text": [
-      "• Install **Simple Voice Chat** to talk to players within 48 blocks. You can play without it.",
-      "• The server has an anti-cheat, and slurs are blocked in chat."]},
-    {"title": "🛠️ Made easier", "colour": "7FD1A8", "text": [
-      "• **Golden apple:** 4 gold ingots around an apple",
-      "• **Cobweb:** 5 string in an X",
-      "• **Anvils** never break and never say \"Too Expensive\" (30 levels at most)",
-      "• **Instant** smelting and brewing",
-      "• **Villagers** never run out of trades",
-      "• **String dupers** work. All other dupes are off."]}
+    {
+      "title": "🎯 Bounties, teams and parkour",
+      "colour": "FFB347",
+      "text": [
+        "**Bounties** · Put 3 to 576 diamonds on someone's head with `/bounty <player> <amount>`. Whoever kills them gets the diamonds.",
+        "**Teams** · Up to **4 players**, no friendly fire, and a private chat with `/tc`.",
+        "**Spawn parkour** · A short course that gets harder towards the end. Leave with `/pl`."
+      ]
+    },
+    {
+      "title": "🏅 Rewards",
+      "colour": "FFE08A",
+      "text": [
+        "• **Kill streaks** pay out at 5, 10 and 20 kills.",
+        "• **Star of the Week** · The best in kills, boss damage, mining and playtime win every week."
+      ]
+    },
+    {
+      "title": "🎙️ Voice chat and fair play",
+      "colour": "57D69A",
+      "text": [
+        "• Install **Simple Voice Chat** to talk to players within 48 blocks. You can play without it.",
+        "• The server has an anti-cheat, and slurs are blocked in chat."
+      ]
+    },
+    {
+      "title": "🛠️ Made easier",
+      "colour": "7FD1A8",
+      "text": [
+        "• **Golden apple:** 4 gold ingots around an apple",
+        "• **Cobweb:** 5 string in an X",
+        "• **Anvils** never break and never say \"Too Expensive\" (30 levels at most)",
+        "• **Instant** smelting and brewing",
+        "• **Villagers** never run out of trades",
+        "• **String dupers** work. All other dupes are off."
+      ]
+    }
   ],
   [
-    {"title": "⌨️ Commands", "colour": "6FD6FF", "text": [
-      "`/smp help` · help in the game",
-      "`/dimensions` · when the Nether and End open",
-      "`/boss info` · the next boss",
-      "`/event` · the current event",
-      "`/bounty <player> <amount>` · place a bounty, `/bounties` shows them all",
-      "`/team create` · `invite` · `accept` · `leave` · `info`, and `/tc` for team chat",
-      "`/ah` · auction house",
-      "`/ec` · your ender chest anywhere",
-      "`/graves` · where your graves are",
-      "`/strength` · your strength",
-      "`/mace` · whether the only mace has been made",
-      "`/stats` · `/profile` · `/leaderboard` · how everyone is doing",
-      "`/achievements` · `/titles` · `/trails` · goals and cosmetics",
-      "`/parkour top` · the fastest runs",
-      "`/claim` · rewards that didn't fit in your inventory",
-      "",
-      "**In Discord:** `?online` shows who's playing, `?stats` shows your own stats."]}
+    {
+      "title": "⌨️ Commands",
+      "colour": "6FD6FF",
+      "text": [
+        "`/bounty <player> <amount>` · place a bounty, `/bounties` shows them all",
+        "`/team create` · `invite` · `accept` · `leave` · `info`, and `/tc` for team chat",
+        "`/strength` · your strength",
+        "`/leaderboard` · the best players",
+        "`/pl` · leave the parkour",
+        "`/claim` · rewards that didn't fit in your inventory",
+        "",
+        "**In Discord:** `?online` shows who's playing, `?stats` shows your own stats."
+      ]
+    }
   ]
 ]
