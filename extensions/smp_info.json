@@ -112,7 +112,7 @@
       "colour": "FFB347",
       "text": [
         "**Bounties** · Put 3 to 576 diamonds on someone's head with `/bounty <player> <amount>`. Whoever kills them gets the diamonds.",
-        "**Teams** · Up to **4 players**, no friendly fire, and a private chat with `/tc`.",
+        "**Teams** · Up to **3 players**, no friendly fire, and a private chat with `/tc`.",
         "**Spawn parkour** · 36 jumps with 3 checkpoints, easy at first and hard at the end. `/pl` stops your run."
       ]
     },
