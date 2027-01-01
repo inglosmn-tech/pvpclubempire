@@ -12,7 +12,8 @@
         "📝 **Whitelist:** type your Minecraft username in {whitelist}",
         "🔔 **News and pings:** {announcements}",
         "💬 **Talk with the game:** {chat}",
-        "🏆 **Top players:** {leaderboard}"
+        "🏆 **Top players:** {leaderboard}",
+        "💗 **Server boosters** get a pink name in the game. Your username has to be in {whitelist}."
       ]
     },
     {
