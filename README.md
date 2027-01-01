@@ -81,6 +81,8 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `?online` — show who is on the Minecraft server.
 - `?stats [@someone or Minecraft name]` — SMP stats. Your own account is the one you typed in the whitelist channel.
 - `smp-info` holds the player guide, posted through a webhook. Edit `extensions/smp_info.json`; the bot updates the messages when it restarts.
+- `smp-calendar` shows the start, the Nether and End, the next bosses and the next random event, and follows `/smpstart` and `/smpnotstart` (plugin 1.4.0 or newer).
+- `?smpdate <2027-01-08 17:00|off>` — show the planned start (Amsterdam time) in `smp-calendar` and `smp-info`. It does not start the SMP.
 - `smp-leaderboard` and the player count in the bot's status update by themselves (plugin 1.2.0 or newer).
 - `smp-chat` is linked with the in-game chat both ways (plugin 1.1.0 or newer). Server addresses are masked until `?smpip` makes the IP public. Player heads need the *Manage Webhooks* permission.
 - Members who boost the Discord server and are whitelisted get the `booster` name colour in-game (plugin 1.3.0 or newer, and a `booster` role in the IngloSMP config).

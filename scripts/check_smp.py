@@ -300,6 +300,68 @@ async def check_event_role() -> None:
     assert member.remove_roles.await_args.args[0] is role
 
 
+async def check_calendar() -> None:
+    cog, guild, _, _, _ = make_cog()
+    config = cog.smp_config(1)
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id, channel.name, channel.send = 8, "x", AsyncMock(return_value=NS(id=80))
+    edit = AsyncMock()
+    channel.get_partial_message.return_value = NS(edit=edit)
+    config["calendar_channel_id"] = 8
+    guild.get_channel = {8: channel}.get
+    cog.update_info = AsyncMock()
+    runner, port = await serve(cog, 0)
+
+    def shown():
+        embed = (edit.await_args or channel.send.await_args).kwargs["embed"]
+        return embed.description + "\n" + "\n".join(f.name + "\n" + f.value for f in embed.fields)
+
+    async with aiohttp.ClientSession() as session:
+        async def sync(**calendar):
+            stamp = str(int(time.time()))
+            body = json.dumps({"nonce": "n", "status": {}, "events": [], "results": [], "calendar": calendar})
+            async with session.post(f"http://127.0.0.1:{port}/smp/sync", data=body,
+                                    headers={"X-SMP-Time": stamp, "X-SMP-Signature": smp.sign(SECRET, stamp, body)}) as r:
+                assert r.status == 200
+            await asyncio.sleep(0.05)
+
+        day, base = 86400000, {"nether_after": 172800000, "end_after": 518400000, "zone": "Europe/Amsterdam",
+                               "boss_time": "21:00", "event_every": 180, "event_players": 3}
+        waiting = {**base, "started_at": 0}
+        await sync(**waiting)
+        assert "coming soon" in shown() and "48 hours after" in shown() and "144 hours after" in shown()
+        await sync(**waiting)
+        channel.send.assert_awaited_once()
+        assert not edit.await_count  # nothing changed
+
+        ctx = NS(guild=guild, reply=AsyncMock())
+        for bad in ("", "friday", "2020-01-01 17:00"):
+            await cog.smpdate.callback(cog, ctx, when=bad)
+            assert "start_planned" not in config
+        await cog.smpdate.callback(cog, ctx, when="2099-01-09 17:00")
+        planned = config["start_planned"]
+        assert planned == 4071657600000  # 17:00 in Amsterdam is 16:00 UTC
+        assert f"<t:{planned // 1000}:F>" in shown() and f"<t:{(planned + 2 * day) // 1000}:F>" in shown()
+        assert f"<t:{planned // 1000}:F>" in smp.start_text(config)
+
+        began = 1_800_000_000_000
+        running = {**base, "started_at": began, "nether_open": True, "event_at": began + 5000, "week_at": began + 9000,
+                   "bosses": [{"name": "Ancient_Golem", "at": began + 7000}]}
+        await sync(**running)
+        text = shown()
+        assert "Open now" in text and "Ancient\\_Golem" in text and f"<t:{(began + 6 * day) // 1000}:F>" in text
+        assert "started" in smp.start_text(config) and str(planned // 1000) not in text
+        await sync(**{**running, "event_at": 0})
+        assert "as soon as 3 players" in shown()
+        await sync(**waiting)  # /smpnotstart: back to the planned date
+        assert f"<t:{planned // 1000}:F>" in shown() and "Golem" not in shown()
+        await cog.smpdate.callback(cog, ctx, when="off")
+        assert "coming soon" in shown()
+        channel.send.assert_awaited_once()
+    assert len(smp.calendar_embed({}).fields) == 4
+    await runner.cleanup()
+
+
 async def check_smplink() -> None:
     cog, guild, _, _, _ = make_cog()
     ctx = NS(guild=guild, author=NS(send=AsyncMock()), reply=AsyncMock())
@@ -361,6 +423,7 @@ async def main() -> None:
     await check_chat()
     await check_stats()
     await check_event_role()
+    await check_calendar()
     await check_smplink()
     await check_info()
     print("SMP checks passed.")

@@ -10,7 +10,9 @@ import re
 import secrets
 import time
 from collections import deque
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import discord
@@ -25,6 +27,7 @@ SMP_CATEGORY = "⛏️ | MINECRAFT SMP"
 SMP_TEXT_CHANNELS = (
     ("announcements", "『🔔』 smp-announcements", True),
     ("info", "『📖』 smp-info", True),
+    ("calendar", "『🗓️』 smp-calendar", True),
     ("ip", "『🌐』 smp-ip", True),
     ("whitelist", "『📝』 smp-whitelist", False),
     ("leaderboard", "『🏆』 smp-leaderboard", True),
@@ -32,6 +35,7 @@ SMP_TEXT_CHANNELS = (
     ("media", "『📸』 smp-media", False),
 )
 INFO_FILE = Path(__file__).with_name("smp_info.json")
+SMP_ZONE = "Europe/Amsterdam"
 SMP_VOICE_CHANNEL = "『🔊』 SMP Voice"
 ADMIN_ABUSE_CHANNELS = {"aaa", "antiadminabuse"}
 PING_ROLE_NAME = "SMP Ping"
@@ -202,9 +206,75 @@ def leaderboard_embed(board: dict) -> discord.Embed:
     return embed
 
 
+def stamp(ms: float, style: str = "F") -> str:
+    return f"<t:{int(ms) // 1000}:{style}>"
+
+
+def start_text(config: dict) -> str:
+    """The start line of the guide."""
+    started = (config.get("calendar") or {}).get("started_at")
+    if started:
+        return f"the SMP started {stamp(started)}. Jump in!"
+    look = "You can already join and look around spawn."
+    if config.get("start_planned"):
+        return f"{stamp(config['start_planned'])} ({stamp(config['start_planned'], 'R')}). {look}"
+    return f"the date is coming soon in {{announcements}}. {look}"
+
+
+def calendar_embed(config: dict) -> discord.Embed:
+    """What happens when. Discord shows every time in the reader's own timezone."""
+    data = config.get("calendar") or {}
+    started = data.get("started_at") or 0
+    start = started or config.get("start_planned") or 0
+    embed = discord.Embed(title="🗓️ SMP calendar", colour=discord.Colour(0x22D3EE))
+
+    def moment(ms: float) -> str:
+        return f"{stamp(ms)}\n{stamp(ms, 'R')}"
+
+    if started:
+        embed.description = f"🚀 The SMP started {stamp(started)}."
+    elif start:
+        embed.description = f"🚀 **The SMP starts {stamp(start)}** ({stamp(start, 'R')})."
+    else:
+        embed.description = "🚀 **The start date is coming soon.** Everything below counts from the start."
+    for key, title, default in (("nether", "🔥 Nether opens", 2), ("end", "🐉 End opens", 6)):
+        after = data.get(f"{key}_after", default * 86400000)
+        if data.get(f"{key}_open"):
+            text = "**Open now**"
+        elif start:
+            text = moment(start + after)
+        else:
+            text = f"{after / 3600000:g} hours after the start"
+        embed.add_field(name=title, value=text, inline=True)
+
+    boss_time = data.get("boss_time", "21:00" if not data else None)
+    if data.get("bosses"):
+        lines = [f"{stamp(b['at'])} · **{discord.utils.escape_markdown(str(b['name'])[:60])}**" for b in data["bosses"][:7]]
+        embed.add_field(name="⚔️ Daily bosses", value="\n".join(lines), inline=False)
+    elif boss_time:
+        hour, minute = (int(x) for x in str(boss_time).split(":")[:2])
+        example = datetime.now(ZoneInfo(str(data.get("zone") or SMP_ZONE))).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        embed.add_field(name="⚔️ Daily boss", value=f"Every day at {stamp(example.timestamp() * 1000, 't')}, from the start", inline=False)
+
+    every = data.get("event_every", 180 if not data else None)
+    if every:
+        players = data.get("event_players", 3)
+        text = f"Every {every / 60:g} hours, with at least {players} players online"
+        if started and data.get("event_at"):
+            text = f"Next one: {stamp(data['event_at'])} ({stamp(data['event_at'], 'R')})\n{text}"
+        elif started:
+            text = f"Next one: as soon as {players} players are online\n{text}"
+        embed.add_field(name="🎉 Random events", value=text, inline=False)
+    if data.get("week_at"):
+        embed.add_field(name="🏆 Star of the Week", value=f"The winners get their rewards {stamp(data['week_at'])}", inline=False)
+    embed.set_footer(text="All times are in your own timezone. This updates by itself.")
+    return embed
+
+
 def info_messages(config: dict) -> list[list[discord.Embed]]:
     """The smp-info guide: a list of messages, each a list of embeds. {ip} etc. become channel links."""
     def fill(text: str) -> str:
+        text = text.replace("{start}", start_text(config))
         for key, name, _ in SMP_TEXT_CHANNELS:
             channel_id = config.get(f"{key}_channel_id")
             text = text.replace("{" + key + "}", f"<#{channel_id}>" if channel_id else f"**{channel_key(name)}**")
@@ -302,6 +372,7 @@ class SMPCog(commands.Cog):
         self.boards: dict[int, dict] = {}
         self.board_busy: set[int] = set()
         self.info_lock = asyncio.Lock()
+        self.calendar_lock = asyncio.Lock()
 
     async def cog_load(self):
         self.bot.add_view(PingRoleView(self))
@@ -415,6 +486,7 @@ class SMPCog(commands.Cog):
 
             await self.bot.store.save()
             await self.update_ip_panel(guild)
+            await self.update_calendar(guild)
             await self.update_info(guild)
             ip = config.get("ip") or UNKNOWN_IP
             await ctx.reply(f"✅ **{category.name}** is ready.\n" + "\n".join(lines)
@@ -435,6 +507,33 @@ class SMPCog(commands.Cog):
         message = await self.update_ip_panel(ctx.guild)
         where = f" and updated in {message.channel.mention}" if message else ". Run `?smpsetup` to create the channels"
         await ctx.reply(f"✅ SMP IP saved as `{ip}`{where}.", mention_author=False)
+
+    @commands.command(name="smpdate")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    async def smpdate(self, ctx: commands.Context, *, when: str = ""):
+        """Show the planned start in smp-calendar and smp-info: ?smpdate 2027-01-08 17:00, or ?smpdate off."""
+        config = self.smp_config(ctx.guild.id)
+        if when.strip().casefold() == "off":
+            config.pop("start_planned", None)
+            text = "✅ The calendar says the start date is coming soon again."
+        else:
+            try:
+                date = datetime.strptime(" ".join(when.split()), "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(SMP_ZONE))
+            except ValueError:
+                await ctx.reply("Use `?smpdate 2027-01-08 17:00` (Amsterdam time) or `?smpdate off`.", mention_author=False)
+                return
+            if date.timestamp() < time.time():
+                await ctx.reply("That moment has already passed.", mention_author=False)
+                return
+            planned = config["start_planned"] = int(date.timestamp() * 1000)
+            text = (f"✅ The calendar now shows the start on {stamp(planned)}. This only shows the date: "
+                    "the SMP opens when you run `/smpstart` in the game.")
+        if (config.get("calendar") or {}).get("started_at"):
+            text += "\n⚠️ The SMP has already started, so this only shows after `/smpnotstart`."
+        await self.bot.store.save()
+        await ctx.reply(text, mention_author=False)
+        await self.refresh_dates(ctx.guild)
 
     # --- Connection with the Minecraft plugin ---
 
@@ -572,6 +671,7 @@ class SMPCog(commands.Cog):
             # Missing in plugin 1.0.0, which has no chat link.
             chat = [c for c in payload["chat"] if isinstance(c, dict)][:50] if "chat" in payload else None
             board = payload.get("board") if isinstance(payload.get("board"), dict) else None
+            calendar = payload.get("calendar") if isinstance(payload.get("calendar"), dict) else None
             stats = [s for s in payload.get("stats") or [] if isinstance(s, dict)][:50]
             players = [str(n)[:16] for n in status.get("players") or []][:200]
         except (ValueError, KeyError, TypeError):
@@ -592,6 +692,10 @@ class SMPCog(commands.Cog):
             if guild_id not in self.board_busy:
                 self.board_busy.add(guild_id)
                 asyncio.create_task(self.update_leaderboard(guild))
+        if calendar is not None and calendar != self.smp_config(guild_id).get("calendar"):
+            self.smp_config(guild_id)["calendar"] = calendar
+            await self.bot.store.save()
+            asyncio.create_task(self.refresh_dates(guild))
         async with self.sync_lock:
             accepted = [e["key"] for e in events[:20]
                         if isinstance(e, dict) and isinstance(e.get("key"), str) and await self.announce(guild, e)]
@@ -707,6 +811,7 @@ class SMPCog(commands.Cog):
         for guild in self.bot.guilds:
             if self.smp_config(guild.id).get("category_id"):
                 await self.ensure_event_role(guild)
+                await self.update_calendar(guild)
                 await self.update_info(guild)
 
     async def update_info(self, guild: discord.Guild):
@@ -750,6 +855,35 @@ class SMPCog(commands.Cog):
         except Exception:
             log.exception("Could not update smp-info")
 
+    async def refresh_dates(self, guild: discord.Guild):
+        await self.update_calendar(guild)
+        await self.update_info(guild)
+
+    async def update_calendar(self, guild: discord.Guild):
+        """Keep the one message in smp-calendar up to date."""
+        try:
+            async with self.calendar_lock:
+                config = self.smp_config(guild.id)
+                if "calendar_channel_id" not in config:
+                    await self.create_channel(guild, config, "calendar")
+                channel = guild.get_channel(int(config.get("calendar_channel_id") or 0))
+                if not isinstance(channel, discord.TextChannel):
+                    return  # deleted on purpose; ?smpsetup brings it back
+                embed = calendar_embed(config)
+                version = hashlib.sha256(f"{channel.id}{json.dumps(embed.to_dict())}".encode()).hexdigest()
+                if config.get("calendar_version") == version:
+                    return
+                try:
+                    if not config.get("calendar_message_id"):
+                        raise LookupError
+                    await channel.get_partial_message(int(config["calendar_message_id"])).edit(embed=embed)
+                except (LookupError, discord.NotFound):
+                    config["calendar_message_id"] = (await channel.send(embed=embed)).id
+                config["calendar_version"] = version
+                await self.bot.store.save()
+        except Exception:
+            log.exception("Could not update smp-calendar")
+
     async def update_leaderboard(self, guild: discord.Guild):
         try:
             config = self.smp_config(guild.id)
@@ -782,12 +916,12 @@ class SMPCog(commands.Cog):
         if channel is None:
             channel = await guild.create_text_channel(
                 name, category=category, overwrites=self.read_only_overwrites(guild, category), reason=f"SMP {key}")
-            above = guild.get_channel(int(config.get("announcements_channel_id") or 0))
-            if key == "info" and above:
+            above = guild.get_channel(int(config.get({"info": "announcements_channel_id", "calendar": "info_channel_id"}.get(key, "")) or 0))
+            if above:
                 try:
-                    await channel.move(after=above, reason="SMP info")
+                    await channel.move(after=above, reason=f"SMP {key}")
                 except (discord.HTTPException, ValueError):
-                    log.warning("Could not move smp-info up")
+                    log.warning("Could not move smp-%s up", key)
         config[f"{key}_channel_id"] = channel.id
         await self.bot.store.save()
 
