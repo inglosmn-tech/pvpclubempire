@@ -35,6 +35,7 @@ INFO_FILE = Path(__file__).with_name("smp_info.json")
 SMP_VOICE_CHANNEL = "『🔊』 SMP Voice"
 ADMIN_ABUSE_CHANNELS = {"aaa", "antiadminabuse"}
 PING_ROLE_NAME = "SMP Ping"
+EVENT_ROLE_NAME = "SMP Event Ping"
 USERNAME = re.compile(r"[A-Za-z0-9_]{3,16}")
 MAX_CLOCK_SKEW = 300
 CHAT_LIMIT = 256
@@ -147,6 +148,8 @@ def announcement_text(event: dict) -> tuple[str, str] | None:
         return "⚔️ Boss fight coming up", f"**{name or 'A boss'}** arrives {when}. Get your gear ready!"
     if kind == "boss_open":
         return "🌀 The boss rift is open!", f"**{name or 'A boss'}** is waiting. The coordinates are in the in-game chat."
+    if kind == "event_soon":
+        return "⏳ A random event starts soon", f"It starts {when}. Join now: everyone online takes part automatically."
     if kind == "event":
         return f"🎉 Event started: {name}", f"**{name}** is running right now. Details are in the in-game chat."
     return None
@@ -227,20 +230,27 @@ class PingRoleView(discord.ui.View):
 
     @discord.ui.button(label="Get / remove SMP pings", emoji="🔔", style=discord.ButtonStyle.primary, custom_id="smp:ping-role")
     async def toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.switch(interaction, "ping_role_id", PING_ROLE_NAME, "SMP announcements")
+
+    @discord.ui.button(label="Get / remove event pings", emoji="🎉", style=discord.ButtonStyle.secondary, custom_id="smp:event-role")
+    async def toggle_events(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.switch(interaction, "event_role_id", EVENT_ROLE_NAME, "random events, 10 minutes before they start")
+
+    async def switch(self, interaction: discord.Interaction, key: str, name: str, what: str):
         guild, member = interaction.guild, interaction.user
-        role = guild.get_role(int(self.cog.smp_config(guild.id).get("ping_role_id") or 0)) if guild else None
+        role = guild.get_role(int(self.cog.smp_config(guild.id).get(key) or 0)) if guild else None
         if role is None or not isinstance(member, discord.Member):
-            await interaction.response.send_message("The SMP ping role isn't set up yet.", ephemeral=True)
+            await interaction.response.send_message(f"The {name} role isn't set up yet.", ephemeral=True)
             return
         try:
             if role in member.roles:
                 await member.remove_roles(role, reason="SMP ping button")
-                text = "You won't get SMP pings anymore."
+                text = f"You won't be pinged for {what} anymore."
             else:
                 await member.add_roles(role, reason="SMP ping button")
-                text = "You'll now be pinged for SMP announcements."
+                text = f"You'll now be pinged for {what}."
         except discord.HTTPException:
-            text = "I couldn't change your role. Staff need to move my role above the SMP Ping role."
+            text = f"I couldn't change your role. Staff need to move my role above the {name} role."
         await interaction.response.send_message(text, ephemeral=True)
 
 
@@ -353,6 +363,7 @@ class SMPCog(commands.Cog):
             if role is None:
                 role = await guild.create_role(name=PING_ROLE_NAME, colour=discord.Colour(0x57D69A), reason=reason)
             config["ping_role_id"] = role.id
+            await self.ensure_event_role(guild)
             for key, name, read_only in SMP_TEXT_CHANNELS:
                 channel = next((c for c in category.text_channels if channel_key(c.name) == channel_key(name)), None)
                 if channel is None:
@@ -386,7 +397,7 @@ class SMPCog(commands.Cog):
                 intro = await announcements.send(embed=discord.Embed(
                     title="🔔 SMP announcements",
                     description="The SMP start, the Nether and End opening, boss fights and events are posted here "
-                                "automatically.\nPress the button to get pinged for them.",
+                                "automatically.\nPress a button to get pinged: for all of it, or 10 minutes before each random event.",
                     colour=discord.Colour(0x57D69A)), view=PingRoleView(self))
                 config["announcements_intro_id"] = intro.id
             if not config.get("whitelist_intro_id"):
@@ -590,6 +601,8 @@ class SMPCog(commands.Cog):
                     for e in config.get("whitelist", {}).values() if e.get("state") == "pending"]
             work += [{**e, "action": "remove"} for e in config.get("removals", [])]
         answer = {"nonce": nonce, "accepted": accepted, "whitelist": work[:50]}
+        if (boosters := self.boosters(guild)) is not None:
+            answer["boosters"] = boosters
         if chat is not None:
             self.receive_game_chat(guild_id, chat)
             waiting = self.to_game.pop(guild_id, ())
@@ -612,7 +625,7 @@ class SMPCog(commands.Cog):
         channel = guild.get_channel(int(config.get("announcements_channel_id") or 0))
         if not isinstance(channel, discord.TextChannel):
             return False
-        role = guild.get_role(int(config.get("ping_role_id") or 0))
+        role = guild.get_role(int(config.get("event_role_id" if event.get("type") == "event_soon" else "ping_role_id") or 0))
         try:
             await channel.send(
                 content=role.mention if role else None,
@@ -626,6 +639,30 @@ class SMPCog(commands.Cog):
         del seen[:-200]
         await self.bot.store.save()
         return True
+
+    async def ensure_event_role(self, guild: discord.Guild):
+        """Create the event ping role once, and put its button on the first announcement."""
+        config = self.smp_config(guild.id)
+        if "event_role_id" in config and (guild.get_role(int(config["event_role_id"])) or not self.setup_lock.locked()):
+            return  # deleted on purpose; ?smpsetup brings it back
+        try:
+            role = discord.utils.get(guild.roles, name=EVENT_ROLE_NAME) or await guild.create_role(
+                name=EVENT_ROLE_NAME, colour=discord.Colour(0xFF9A3C), reason="SMP event pings")
+            config["event_role_id"] = role.id
+            await self.bot.store.save()
+            channel = guild.get_channel(int(config.get("announcements_channel_id") or 0))
+            if config.get("announcements_intro_id") and isinstance(channel, discord.TextChannel):
+                await channel.get_partial_message(int(config["announcements_intro_id"])).edit(view=PingRoleView(self))
+        except discord.HTTPException:
+            log.exception("Could not set up the SMP event ping role")
+
+    def boosters(self, guild: discord.Guild) -> list[str] | None:
+        """Minecraft accounts of linked members who boost the server, or None while the member list isn't loaded."""
+        if not guild.chunked:
+            return None
+        boosting = {str(m.id) for m in guild.premium_subscribers}
+        return sorted(e["uuid"] for user_id, e in self.smp_config(guild.id).get("whitelist", {}).items()
+                      if user_id in boosting and e.get("state") == "added")
 
     # --- Status, stats and leaderboard ---
 
@@ -669,6 +706,7 @@ class SMPCog(commands.Cog):
         self.shown_status = None  # a new session starts with the default status
         for guild in self.bot.guilds:
             if self.smp_config(guild.id).get("category_id"):
+                await self.ensure_event_role(guild)
                 await self.update_info(guild)
 
     async def update_info(self, guild: discord.Guild):

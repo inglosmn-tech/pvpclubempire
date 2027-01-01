@@ -83,6 +83,8 @@ Give the bot the permissions needed for the features you enable: Manage Roles, M
 - `smp-info` holds the player guide, posted through a webhook. Edit `extensions/smp_info.json`; the bot updates the messages when it restarts.
 - `smp-leaderboard` and the player count in the bot's status update by themselves (plugin 1.2.0 or newer).
 - `smp-chat` is linked with the in-game chat both ways (plugin 1.1.0 or newer). Server addresses are masked until `?smpip` makes the IP public. Player heads need the *Manage Webhooks* permission.
+- Members who boost the Discord server and are whitelisted get the `booster` name colour in-game (plugin 1.3.0 or newer, and a `booster` role in the IngloSMP config).
+- `SMP Event Ping` is claimable from any SMP announcement and pinged 10 minutes before a random event (plugin 1.3.0 or newer).
 - `?smpsetup` — create the Minecraft SMP category, channels and the claimable `SMP Ping` role, and move the existing `antiadminabuse` channel into it. Safe to run again.
 - `?smpip <ip>` — set the server IP shown in `#smp-ip`. Shows `???` until it is set.
 - `?smplink` — administrator-only. DMs the code that connects the Minecraft server; put it in the plugin's `config.yml`, never in a command, because commands are posted publicly. Needs the IngloSMPDiscord plugin.

@@ -59,9 +59,13 @@ def make_cog():
     channel.get_partial_message.return_value = partial
     role = MagicMock(spec=discord.Role)
     role.mention = "<@&7>"
+    event_role = MagicMock(spec=discord.Role)
+    event_role.mention = "<@&9>"
     guild = NS(id=1, me=object(), get_channel=lambda i: channel if i in (5, 6) else None,
-               get_role=lambda i: role if i == 7 else None)
-    config = {"secret": SECRET, "announcements_channel_id": 5, "whitelist_channel_id": 6, "ping_role_id": 7}
+               get_role=lambda i: {7: role, 9: event_role}.get(i), chunked=True,
+               premium_subscribers=[NS(id=21), NS(id=99)])
+    config = {"secret": SECRET, "announcements_channel_id": 5, "whitelist_channel_id": 6, "ping_role_id": 7,
+              "event_role_id": 9}
     store = NS(data={"smp_config": {"1": config}}, save=AsyncMock())
     cog = smp.SMPCog(NS(store=store, get_guild=lambda i: guild if i == 1 else None))
     cog.lookup = AsyncMock(return_value=dict(PROFILE))
@@ -127,6 +131,15 @@ async def check_link() -> None:
         assert (await sync(results=[{"id": work[0]["id"], "ok": True}]))[1]["whitelist"] == []
         partial.add_reaction.assert_awaited_with(smp.ADDED)
         assert config["whitelist"]["21"]["state"] == "added"
+        assert (await sync())[1]["boosters"] == [PROFILE["uuid"]]
+        guild.premium_subscribers = [NS(id=99)]  # boosting without a linked account
+        assert (await sync())[1]["boosters"] == []
+        guild.chunked = False
+        assert "boosters" not in (await sync())[1]
+
+        soon = {"key": "event-soon-1", "type": "event_soon", "at": 1}
+        assert (await sync(events=[soon]))[1]["accepted"] == ["event-soon-1"]
+        assert channel.send.await_args.kwargs["content"] == "<@&9>"
 
         cog.lookup.return_value = {"name": "jeb_", "uuid": "853c80ef3c3749fdaa49938b674adae6"}
         await cog.on_message(message(guild, 21, "jeb_"))
@@ -257,6 +270,36 @@ async def check_stats() -> None:
     await runner.cleanup()
 
 
+async def check_event_role() -> None:
+    cog, guild, channel, partial, role = make_cog()
+    config = cog.smp_config(1)
+    guild.roles, guild.create_role, partial.edit = [], AsyncMock(return_value=NS(id=9)), AsyncMock()
+    guild.get_channel(5)
+    config.pop("event_role_id")
+    config["announcements_intro_id"] = 50
+    for _ in range(2):
+        await cog.ensure_event_role(guild)
+    guild.create_role.assert_awaited_once()
+    partial.edit.assert_awaited_once()
+    assert config["event_role_id"] == 9
+    config["event_role_id"] = 404  # deleted on purpose: only ?smpsetup brings it back
+    await cog.ensure_event_role(guild)
+    guild.create_role.assert_awaited_once()
+    async with cog.setup_lock:
+        await cog.ensure_event_role(guild)
+    assert guild.create_role.await_count == 2
+
+    member = MagicMock(spec=discord.Member)
+    member.roles, member.add_roles, member.remove_roles = [], AsyncMock(), AsyncMock()
+    press = NS(guild=guild, user=member, response=NS(send_message=AsyncMock()))
+    config["event_role_id"] = 9
+    await smp.PingRoleView(cog).toggle_events.callback(press)
+    assert member.add_roles.await_args.args[0].mention == "<@&9>"
+    member.roles = [role]
+    await smp.PingRoleView(cog).toggle.callback(press)
+    assert member.remove_roles.await_args.args[0] is role
+
+
 async def check_smplink() -> None:
     cog, guild, _, _, _ = make_cog()
     ctx = NS(guild=guild, author=NS(send=AsyncMock()), reply=AsyncMock())
@@ -311,12 +354,13 @@ async def check_info() -> None:
 
 async def main() -> None:
     check_tier_selection()
-    for kind in ("start", "dimension_soon", "dimension_open", "boss_soon", "boss_open", "event"):
+    for kind in ("start", "dimension_soon", "dimension_open", "boss_soon", "boss_open", "event", "event_soon"):
         assert smp.announcement_text({"type": kind, "name": "X", "at": 1})
     assert smp.announcement_text({"type": "other"}) is None
     await check_link()
     await check_chat()
     await check_stats()
+    await check_event_role()
     await check_smplink()
     await check_info()
     print("SMP checks passed.")
